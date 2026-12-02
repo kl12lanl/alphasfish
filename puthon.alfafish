@@ -12,10 +12,10 @@ ENGINE_EXE = "engine.exe"
 # =================
 
 HEADERS = {"Authorization": f"Bearer {TOKEN}"}
-API_URL = "https://lichess.org"
+API_URL = "https://lichess.org"  # Обязательно с /api на конце!
 
 def get_best_move_hybrid(board, moves_list):
-    # 1. Сначала проверяем твою дебютную книгу на Python
+    # 1. Сначала проверяем дебютную книгу на Python
     try:
         with chess.polyglot.open_reader(BOOK_PATH) as reader:
             move = reader.weighted_choice(board).move
@@ -87,6 +87,10 @@ def play_game(game_id, bot_id):
 
 def run_bot():
     me = requests.get(f"{API_URL}/account", headers=HEADERS).json()
+    if 'id' not in me:
+        print("[-] Ошибка авторизации! Проверь токен.")
+        return
+
     bot_id = me['id']
     if me.get('title') != 'BOT':
         upgrade_to_bot()
@@ -101,6 +105,7 @@ def run_bot():
             ch_id = event['challenge']['id']
             if event['challenge']['variant']['key'] == 'standard':
                 requests.post(f"{API_URL}/challenge/{ch_id}/accept", headers=HEADERS)
+                print(f"[+] Принят вызов {ch_id}")
             else:
                 requests.post(f"{API_URL}/challenge/{ch_id}/decline", headers=HEADERS)
                 
@@ -110,3 +115,4 @@ def run_bot():
 
 if __name__ == "__main__":
     run_bot()
+
