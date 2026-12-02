@@ -1,15 +1,93 @@
 import chess
 import chess.polyglot
-import sys
+import requests
+import json
+import threading
 
-# Простая таблица ценности фигур (можешь менять под свой стиль)
+# === ВСТАВЬ СВОЙ ТОКЕН СЮДА ===
+TOKEN = "lip_вставь_сюда_свой_токен"
+BOOK_PATH = "custom_book.bin"
+SEARCH_DEPTH = 4
+# ==============================
+
+HEADERS = {"Authorization": f"Bearer {TOKEN}"}
+API_URL = "https://lichess.org"
+
+# --- МОЗГИ ДВИЖКА (Твой код оценки и поиска) ---
 PIECE_VALUES = {
-    chess.PAWN: 100,
-    chess.KNIGHT: 320,
-    chess.BISHOP: 330,
-    chess.ROOK: 500,
-    chess.QUEEN: 900,
-    chess.KING: 20000
+    chess.PAWN: 100, chess.KNIGHT: 320, chess.BISHOP: 330,
+    chess.ROOK: 500, chess.QUEEN: 900, chess.KING: 20000
+}
+
+PAWN_PST = [
+    0,  0,  0,  0,  0,  0,  0,  0,
+    50, 50, 50, 50, 50, 50, 50, 50,
+    10, 10, 20, 30, 30, 20, 10, 10,
+    5,  5, 10, 25, 25, 10,  5,  5,
+    0,  0,  0, 20, 20,  0,  0,  0,
+    5, -5,-10,  0,  0,-10, -5,  5,
+    5, 10, 10,-20,-20, 10, 10,  5,
+    0,  0,  0,  0,  0,  0,  0,  0
+]
+
+KNIGHT_PST = [
+    -50,-40,-30,-30,-30,-30,-40,-50,
+    -40,-20,  0,  0,  0,  0,-20,-40,
+    -30,  0, 10, 15, 15, 10,  0,-30,
+    -30,  5, 15, 20, 20, 15,  5,-30,
+    -30,  0, 15, 20, 20, 15,  0,-30,
+    -30,  5, 10, 15, 15, 10,  5,-30,
+    -40,-20,  0,  5,  5,  0,-20,-40,
+    -50,-40,-30,-30,-30,-30,-40,-50
+]
+
+BISHOP_PST = [
+    -20,-10,-10,-10,-10,-10,-10,-20,
+    -10,  0,  0,  0,  0,  0,  0,-10,
+    -10,  0,  5, 10, 10,  5,  0,-10,
+    -10,  5, 5, 10, 10,  5,  5,-10,
+    -10,  0, 10, 10, 10, 10,  0,-10,
+    -10, 10, 10, 10, 10, 10, 10,-10,
+    -10,  5,  0,  0,  0,  0,  5,-10,
+    -20,-10,-10,-10,-10,-10,-10,-20
+]
+
+ROOK_PST = [
+    0,  0,  0,  0,  0,  0,  0,  0,
+    5, 10, 10, 10, 10, 10, 10,  5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    0,  0,  0,  5,  5,  0,  0,  0
+]
+
+QUEEN_PST = [
+    -20,-10,-10, -5, -5,-10,-10,-20,
+    -10,  0,  0,  0,  0,  0,  0,-10,
+    -10,  0,  5,  5,  5,  5,  0,-10,
+    -5,  0,  5,  5,  5,  5,  0, -5,
+    0,  0,  5,  5,  5,  5,  0, -5,
+    -10,  5,  5,  5,  5,  5,  0,-10,
+    -10,  0,  5,  0,  0,  0,  0,-10,
+    -20,-10,-10, -5, -5,-10,-10,-20
+]
+
+KING_PST = [
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -20,-30,-30,-40,-40,-30,-30,-20,
+    -10,-20,-20,-20,-20,-20,-20,-10,
+    20, 20,  0,  0,  0,  0, 20, 20,
+    20, 30, 10,  0,  0, 10, 30, 20
+]
+
+PST = {
+    chess.PAWN: PAWN_PST, chess.KNIGHT: KNIGHT_PST, chess.BISHOP: BISHOP_PST,
+    chess.ROOK: ROOK_PST, chess.QUEEN: QUEEN_PST, chess.KING: KING_PST
 }
 
 def evaluate_board(board):
@@ -17,93 +95,123 @@ def evaluate_board(board):
         return -99999 if board.turn else 99999
     if board.is_stalemate() or board.is_insufficient_material():
         return 0
-    
     score = 0
     for piece_type, value in PIECE_VALUES.items():
-        score += len(board.pieces(piece_type, chess.WHITE)) * value
-        score -= len(board.pieces(piece_type, chess.BLACK)) * value
+        for sq in board.pieces(piece_type, chess.WHITE):
+            score += value + PST[piece_type][chess.square_mirror(sq)]
+        for sq in board.pieces(piece_type, chess.BLACK):
+            score -= value + PST[piece_type][sq]
     return score
+
+def order_moves(board):
+    moves = list(board.legal_moves)
+    moves.sort(key=lambda m: (1000 if board.is_capture(m) else 0) + (900 if m.promotion else 0), reverse=True)
+    return moves
 
 def alphabeta(board, depth, alpha, beta, maximizing):
     if depth == 0 or board.is_game_over():
         return evaluate_board(board)
-        
+    moves = order_moves(board)
     if maximizing:
         max_eval = -float('inf')
-        for move in board.legal_moves:
+        for move in moves:
             board.push(move)
             eval = alphabeta(board, depth - 1, alpha, beta, False)
             board.pop()
             max_eval = max(max_eval, eval)
             alpha = max(alpha, eval)
-            if beta <= alpha:
-                break
+            if beta <= alpha: break
         return max_eval
     else:
         min_eval = float('inf')
-        for move in board.legal_moves:
+        for move in moves:
             board.push(move)
             eval = alphabeta(board, depth - 1, alpha, beta, True)
             board.pop()
             min_eval = min(min_eval, eval)
             beta = min(beta, eval)
-            if beta <= alpha:
-                break
+            if beta <= alpha: break
         return min_eval
 
-def get_best_move(board, depth=3, book_path="custom_book.bin"):
-    # 1. Сначала ищем ход в дебютной книге
+def get_best_move(board):
     try:
-        with chess.polyglot.open_reader(book_path) as reader:
-            entry = reader.weighted_choice(board)
-            return entry.move
+        with chess.polyglot.open_reader(BOOK_PATH) as reader:
+            return reader.weighted_choice(board).move
     except (FileNotFoundError, IndexError):
-        pass # Если книги нет или позиция вышла из дебюта — считаем сами
+        pass
 
-    # 2. Алгоритм поиска лучшего хода
     best_move = None
     maximizing = board.turn == chess.WHITE
     best_value = -float('inf') if maximizing else float('inf')
-    
-    for move in board.legal_moves:
+    for move in order_moves(board):
         board.push(move)
-        board_value = alphabeta(board, depth - 1, -float('inf'), float('inf'), not maximizing)
+        val = alphabeta(board, SEARCH_DEPTH - 1, -float('inf'), float('inf'), not maximizing)
         board.pop()
-        
-        if maximizing and board_value > best_value:
-            best_value = board_value
+        if (maximizing and val > best_value) or (not maximizing and val < best_value):
+            best_value = val
             best_move = move
-        elif not maximizing and board_value < best_value:
-            best_value = board_value
-            best_move = move
-            
     return best_move
 
-# Базовый цикл протокола UCI для подключения к шахматным программам
-def uci_loop():
+# --- СЕТЕВАЯ ЧАСТЬ (Свой клиент Lichess API) ---
+def upgrade_to_bot():
+    res = requests.post(f"{API_URL}/bot/account/upgrade", headers=HEADERS)
+    if res.status_code == 200:
+        print("[+] Аккаунт успешно переведен в статус BOT!")
+
+def play_game(game_id, bot_id):
+    print(f"[*] Начинаю партию: {game_id}")
+    stream = requests.get(f"{API_URL}/bot/game/stream/{game_id}", headers=HEADERS, stream=True)
     board = chess.Board()
-    while True:
-        line = sys.stdin.readline().strip()
-        if line == "uci":
-            print("id name CustomFish")
-            print("id author You")
-            print("uciok")
-        elif line == "isready":
-            print("readyok")
-        elif line.startswith("position"):
-            parts = line.split(" ")
-            if "startpos" in parts:
-                board.reset()
-            if "moves" in parts:
-                moves_idx = parts.index("moves") + 1
-                for move_uci in parts[moves_idx:]:
-                    board.push_uci(move_uci)
-        elif line.startswith("go"):
-            move = get_best_move(board, depth=3)
-            print(f"bestmove {move.uci()}")
-        elif line == "quit":
-            break
-        sys.stdout.flush()
+    bot_color = None
+
+    for line in stream.iter_lines():
+        if not line: continue
+        data = json.loads(line.decode('utf-8'))
+        
+        if data['type'] == 'gameFull':
+            bot_color = chess.WHITE if data['white'].get('id') == bot_id else chess.BLACK
+            moves = data['state']['moves'].split()
+        elif data['type'] == 'gameState':
+            moves = data['moves'].split()
+        else:
+            continue
+
+        board.reset()
+        for m in moves:
+            board.push_uci(m)
+
+        if not board.is_game_over() and board.turn == bot_color:
+            move = get_best_move(board)
+            if move:
+                requests.post(f"{API_URL}/bot/game/{game_id}/move/{move.uci()}", headers=HEADERS)
+                print(f"[{game_id}] Сделан ход: {move.uci()}")
+
+def run_bot():
+    # Проверяем профиль и переводим в бота
+    me = requests.get(f"{API_URL}/account", headers=HEADERS).json()
+    bot_id = me['id']
+    if me.get('title') != 'BOT':
+        upgrade_to_bot()
+    print(f"[+] Бот {me['username']} запущен и ждет вызовы!")
+
+    # Слушаем поток событий (входящие вызовы и старт игр)
+    stream = requests.get(f"{API_URL}/stream/event", headers=HEADERS, stream=True)
+    for line in stream.iter_lines():
+        if not line: continue
+        event = json.loads(line.decode('utf-8'))
+        
+        if event['type'] == 'challenge':
+            ch_id = event['challenge']['id']
+            # Принимаем только стандартные шахматы
+            if event['challenge']['variant']['key'] == 'standard':
+                requests.post(f"{API_URL}/challenge/{ch_id}/accept", headers=HEADERS)
+                print(f"[+] Принят вызов {ch_id}")
+            else:
+                requests.post(f"{API_URL}/challenge/{ch_id}/decline", headers=HEADERS)
+                
+        elif event['type'] == 'gameStart':
+            game_id = event['game']['id']
+            threading.Thread(target=play_game, args=(game_id, bot_id)).start()
 
 if __name__ == "__main__":
-    uci_loop()
+    run_bot()
