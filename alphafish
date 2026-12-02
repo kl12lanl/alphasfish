@@ -1,38 +1,38 @@
-import chess
-import chess.polyglot
-import chess.syzygy
-import requests
-import json
-import threading
-import time
+#include <iostream>
+#include <vector>
+#include <string>
+#include <sstream>
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
 
-# === НАСТРОЙКИ ===
-TOKEN = "lip_вставь_сюда_свой_токен"
-BOOK_PATH = "custom_book.bin"
-SYZYGY_PATH = "syzygy"  # Папка с эндшпильными базами (.rtbw и .rtbz)
-SEARCH_DEPTH = 4
-# =================
+using namespace std;
 
-HEADERS = {"Authorization": f"Bearer {TOKEN}"}
-API_URL = "https://lichess.org"
+// === НАСТРОЙКИ ===
+const uint64_t MAX_NODES = 4000000; // Лимит 4 млн узлов
+const int MAX_DEPTH = 14;
+// =================
 
-PIECE_VALUES = {
-    chess.PAWN: 100, chess.KNIGHT: 320, chess.BISHOP: 330,
-    chess.ROOK: 500, chess.QUEEN: 900, chess.KING: 20000
-}
+enum Piece { EMPTY = 0, wP, wN, wB, wR, wQ, wK, bP, bN, bB, bR, bQ, bK };
 
-PAWN_PST = [
-    0,  0,  0,  0,  0,  0,  0,  0,
+const int PIECE_VAL[13] = {
+    0, 100, 320, 330, 500, 900, 20000,
+    -100, -320, -330, -500, -900, -20000
+};
+
+// Таблицы позиций (0x88 представление доски: 128 клеток)
+const int PAWN_PST[64] = {
+     0,  0,  0,  0,  0,  0,  0,  0,
     50, 50, 50, 50, 50, 50, 50, 50,
     10, 10, 20, 30, 30, 20, 10, 10,
-    5,  5, 10, 25, 25, 10,  5,  5,
-    0,  0,  0, 20, 20,  0,  0,  0,
-    5, -5,-10,  0,  0,-10, -5,  5,
-    5, 10, 10,-20,-20, 10, 10,  5,
-    0,  0,  0,  0,  0,  0,  0,  0
-]
+     5,  5, 10, 25, 25, 10,  5,  5,
+     0,  0,  0, 20, 20,  0,  0,  0,
+     5, -5,-10,  0,  0,-10, -5,  5,
+     5, 10, 10,-20,-20, 10, 10,  5,
+     0,  0,  0,  0,  0,  0,  0,  0
+};
 
-KNIGHT_PST = [
+const int KNIGHT_PST[64] = {
     -50,-40,-30,-30,-30,-30,-40,-50,
     -40,-20,  0,  0,  0,  0,-20,-40,
     -30,  0, 10, 15, 15, 10,  0,-30,
@@ -41,208 +41,245 @@ KNIGHT_PST = [
     -30,  5, 10, 15, 15, 10,  5,-30,
     -40,-20,  0,  5,  5,  0,-20,-40,
     -50,-40,-30,-30,-30,-30,-40,-50
-]
+};
 
-BISHOP_PST = [
-    -20,-10,-10,-10,-10,-10,-10,-20,
-    -10,  0,  0,  0,  0,  0,  0,-10,
-    -10,  0,  5, 10, 10,  5,  0,-10,
-    -10,  5,  5, 10, 10,  5,  5,-10,
-    -10,  0, 10, 10, 10, 10,  0,-10,
-    -10, 10, 10, 10, 10, 10, 10,-10,
-    -10,  5,  0,  0,  0,  0,  5,-10,
-    -20,-10,-10,-10,-10,-10,-10,-20
-]
+struct Move {
+    int from, to, promo, score;
+};
 
-ROOK_PST = [
-    0,  0,  0,  0,  0,  0,  0,  0,
-    5, 10, 10, 10, 10, 10, 10,  5,
-    -5,  0,  0,  0,  0,  0,  0, -5,
-    -5,  0,  0,  0,  0,  0,  0, -5,
-    -5,  0,  0,  0,  0,  0,  0, -5,
-    -5,  0,  0,  0,  0,  0,  0, -5,
-    -5,  0,  0,  0,  0,  0,  0, -5,
-    0,  0,  0,  5,  5,  0,  0,  0
-]
+int board[128];
+int side = 0; // 0 = white, 1 = black
+uint64_t nodes = 0;
+bool stop_search = false;
 
-QUEEN_PST = [
-    -20,-10,-10, -5, -5,-10,-10,-20,
-    -10,  0,  0,  0,  0,  0,  0,-10,
-    -10,  0,  5,  5,  5,  5,  0,-10,
-    -5,  0,  5,  5,  5,  5,  0, -5,
-    0,  0,  5,  5,  5,  5,  0, -5,
-    -10,  5,  5,  5,  5,  5,  0,-10,
-    -10,  0,  5,  0,  0,  0,  0,-10,
-    -20,-10,-10, -5, -5,-10,-10,-20
-]
+const int KNIGHT_DIRS[8] = {-33, -31, -18, -14, 14, 18, 31, 33};
+const int BISHOP_DIRS[4] = {-17, -15, 15, 17};
+const int ROOK_DIRS[4]   = {-16, -1, 1, 16};
+const int KING_DIRS[8]   = {-17, -16, -15, -1, 1, 15, 16, 17};
 
-KING_PST = [
-    -30,-40,-40,-50,-50,-40,-40,-30,
-    -30,-40,-40,-50,-50,-40,-40,-30,
-    -30,-40,-40,-50,-50,-40,-40,-30,
-    -30,-40,-40,-50,-50,-40,-40,-30,
-    -20,-30,-30,-40,-40,-30,-30,-20,
-    -10,-20,-20,-20,-20,-20,-20,-10,
-    20, 20,  0,  0,  0,  0, 20, 20,
-    20, 30, 10,  0,  0, 10, 30, 20
-]
+inline bool is_white(int p) { return p >= wP && p <= wK; }
+inline bool is_black(int p) { return p >= bP && p <= bK; }
 
-PST = {
-    chess.PAWN: PAWN_PST, chess.KNIGHT: KNIGHT_PST, chess.BISHOP: BISHOP_PST,
-    chess.ROOK: ROOK_PST, chess.QUEEN: QUEEN_PST, chess.KING: KING_PST
+void init_board() {
+    for (int i = 0; i < 128; i++) board[i] = EMPTY;
+    int back_w[8] = {wR, wN, wB, wQ, wK, wB, wN, wR};
+    int back_b[8] = {bR, bN, bB, bQ, bK, bB, bN, bR};
+    for (int i = 0; i < 8; i++) {
+        board[0x00 + i] = back_b[i];
+        board[0x10 + i] = bP;
+        board[0x60 + i] = wP;
+        board[0x70 + i] = back_w[i];
+    }
+    side = 0;
 }
 
-def evaluate_board(board):
-    if board.is_checkmate():
-        return -99999 if board.turn else 99999
-    if board.is_stalemate() or board.is_insufficient_material():
-        return 0
-    score = 0
-    for piece_type, value in PIECE_VALUES.items():
-        for sq in board.pieces(piece_type, chess.WHITE):
-            score += value + PST[piece_type][chess.square_mirror(sq)]
-        for sq in board.pieces(piece_type, chess.BLACK):
-            score -= value + PST[piece_type][sq]
-    return score
+int evaluate() {
+    int score = 0;
+    for (int r = 0; r < 8; r++) {
+        for (int f = 0; f < 8; f++) {
+            int sq = (r << 4) | f;
+            int p = board[sq];
+            if (p == EMPTY) continue;
+            score += PIECE_VAL[p];
+            int sq64 = (r << 3) | f;
+            if (p == wP) score += PAWN_PST[sq64];
+            else if (p == bP) score -= PAWN_PST[sq64 ^ 56];
+            else if (p == wN) score += KNIGHT_PST[sq64];
+            else if (p == bN) score -= KNIGHT_PST[sq64 ^ 56];
+        }
+    }
+    return side == 0 ? score : -score;
+}
 
-def order_moves(board):
-    moves = list(board.legal_moves)
-    moves.sort(key=lambda m: (1000 if board.is_capture(m) else 0) + (900 if m.promotion else 0), reverse=True)
-    return moves
+vector<Move> generate_moves() {
+    vector<Move> moves;
+    moves.reserve(40);
+    for (int r = 0; r < 8; r++) {
+        for (int f = 0; f < 8; f++) {
+            int sq = (r << 4) | f;
+            int p = board[sq];
+            if (p == EMPTY) continue;
+            if (side == 0 && !is_white(p)) continue;
+            if (side == 1 && !is_black(p)) continue;
 
-def alphabeta(board, depth, alpha, beta, maximizing, stats):
-    stats["nodes"] += 1
-    if depth == 0 or board.is_game_over():
-        return evaluate_board(board)
-    moves = order_moves(board)
-    if maximizing:
-        max_eval = -float('inf')
-        for move in moves:
-            board.push(move)
-            eval = alphabeta(board, depth - 1, alpha, beta, False, stats)
-            board.pop()
-            max_eval = max(max_eval, eval)
-            alpha = max(alpha, eval)
-            if beta <= alpha: break
-        return max_eval
-    else:
-        min_eval = float('inf')
-        for move in moves:
-            board.push(move)
-            eval = alphabeta(board, depth - 1, alpha, beta, True, stats)
-            board.pop()
-            min_eval = min(min_eval, eval)
-            beta = min(beta, eval)
-            if beta <= alpha: break
-        return min_eval
+            if (p == wP) {
+                if (board[sq - 16] == EMPTY) {
+                    moves.push_back({sq, sq - 16, (r == 1) ? wQ : 0, (r == 1) ? 900 : 0});
+                    if (r == 6 && board[sq - 32] == EMPTY) moves.push_back({sq, sq - 32, 0, 0});
+                }
+                for (int d : {-17, -15}) {
+                    int to = sq + d;
+                    if (!(to & 0x88) && is_black(board[to]))
+                        moves.push_back({sq, to, (r == 1) ? wQ : 0, 1000 - PIECE_VAL[board[to]]});
+                }
+            } else if (p == bP) {
+                if (board[sq + 16] == EMPTY) {
+                    moves.push_back({sq, sq + 16, (r == 6) ? bQ : 0, (r == 6) ? 900 : 0});
+                    if (r == 1 && board[sq + 32] == EMPTY) moves.push_back({sq, sq + 32, 0, 0});
+                }
+                for (int d : {15, 17}) {
+                    int to = sq + d;
+                    if (!(to & 0x88) && is_white(board[to]))
+                        moves.push_back({sq, to, (r == 6) ? bQ : 0, 1000 + PIECE_VAL[board[to]]});
+                }
+            } else if (p == wN || p == bN || p == wK || p == bK) {
+                const int* dirs = (p == wN || p == bN) ? KNIGHT_DIRS : KING_DIRS;
+                for (int i = 0; i < 8; i++) {
+                    int to = sq + dirs[i];
+                    if (to & 0x88) continue;
+                    int target = board[to];
+                    if (target == EMPTY) moves.push_back({sq, to, 0, 0});
+                    else if ((side == 0 && is_black(target)) || (side == 1 && is_white(target)))
+                        moves.push_back({sq, to, 0, 1000 + abs(PIECE_VAL[target])});
+                }
+            } else {
+                // Слон, Ладья, Ферзь
+                bool diag = (p == wB || p == bB || p == wQ || p == bQ);
+                bool orth = (p == wR || p == bR || p == wQ || p == bQ);
+                if (diag) {
+                    for (int d : BISHOP_DIRS) {
+                        for (int to = sq + d; !(to & 0x88); to += d) {
+                            int target = board[to];
+                            if (target == EMPTY) moves.push_back({sq, to, 0, 0});
+                            else {
+                                if ((side == 0 && is_black(target)) || (side == 1 && is_white(target)))
+                                    moves.push_back({sq, to, 0, 1000 + abs(PIECE_VAL[target])});
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (orth) {
+                    for (int d : ROOK_DIRS) {
+                        for (int to = sq + d; !(to & 0x88); to += d) {
+                            int target = board[to];
+                            if (target == EMPTY) moves.push_back({sq, to, 0, 0});
+                            else {
+                                if ((side == 0 && is_black(target)) || (side == 1 && is_white(target)))
+                                    moves.push_back({sq, to, 0, 1000 + abs(PIECE_VAL[target])});
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    sort(moves.begin(), moves.end(), [](const Move& a, const Move& b) { return a.score > b.score; });
+    return moves;
+}
 
-def get_best_move(board):
-    # 1. Дебютная книга (Начало игры)
-    try:
-        with chess.polyglot.open_reader(BOOK_PATH) as reader:
-            move = reader.weighted_choice(board).move
-            print("[Книга дебютов] Мгновенный ход из теории")
-            return move
-    except (FileNotFoundError, IndexError):
-        pass
+int alphabeta(int depth, int alpha, int beta) {
+    nodes++;
+    if (nodes >= MAX_NODES) {
+        stop_search = true;
+        return evaluate();
+    }
+    if (depth == 0) return evaluate();
 
-    # 2. Эндшпильные таблицы Syzygy (Конец игры, <= 5 фигур)
-    if len(board.piece_map()) <= 5:
-        try:
-            with chess.syzygy.open_tablebase(SYZYGY_PATH) as tablebase:
-                best_tb_move = None
-                best_dtz = None
-                for move in board.legal_moves:
-                    board.push(move)
-                    dtz = -tablebase.probe_dtz(board)
-                    board.pop()
-                    # Выбираем ход с лучшим результатом до мата/обнуления
-                    if best_dtz is None or dtz > best_dtz:
-                        best_dtz = dtz
-                        best_tb_move = move
-                if best_tb_move:
-                    print("[База окончаний] Идеальный ход из Syzygy")
-                    return best_tb_move
-        except Exception:
-            pass
+    vector<Move> moves = generate_moves();
+    if (moves.empty()) return -90000;
 
-    # 3. Основной расчет с замером скорости
-    stats = {"nodes": 0}
-    start_time = time.time()
-    best_move = None
-    maximizing = board.turn == chess.WHITE
-    best_value = -float('inf') if maximizing else float('inf')
+    int best = -100000;
+    for (const auto& m : moves) {
+        int captured = board[m.to];
+        if (captured == wK || captured == bK) return 90000 + depth; // Взятие короля = мат
 
-    for move in order_moves(board):
-        board.push(move)
-        val = alphabeta(board, SEARCH_DEPTH - 1, -float('inf'), float('inf'), not maximizing, stats)
-        board.pop()
-        if (maximizing and val > best_value) or (not maximizing and val < best_value):
-            best_value = val
-            best_move = move
+        int moved = board[m.from];
+        board[m.to] = m.promo ? m.promo : moved;
+        board[m.from] = EMPTY;
+        side ^= 1;
 
-    elapsed = max(time.time() - start_time, 0.001)
-    nps = int(stats["nodes"] / elapsed)
-    print(f"[Расчет] Узлов: {stats['nodes']} | Время: {elapsed:.2f}с | Скорость: {nps} поз/сек")
-    return best_move
+        int score = -alphabeta(depth - 1, -beta, -alpha);
 
-# --- СЕТЕВАЯ ЧАСТЬ LICHESS ---
-def upgrade_to_bot():
-    res = requests.post(f"{API_URL}/bot/account/upgrade", headers=HEADERS)
-    if res.status_code == 200:
-        print("[+] Аккаунт переведен в статус BOT!")
+        side ^= 1;
+        board[m.from] = moved;
+        board[m.to] = captured;
 
-def play_game(game_id, bot_id):
-    print(f"[*] Старт партии: {game_id}")
-    stream = requests.get(f"{API_URL}/bot/game/stream/{game_id}", headers=HEADERS, stream=True)
-    board = chess.Board()
-    bot_color = None
+        if (stop_search) return best;
+        if (score > best) best = score;
+        if (score > alpha) alpha = score;
+        if (alpha >= beta) break;
+    }
+    return best;
+}
 
-    for line in stream.iter_lines():
-        if not line: continue
-        data = json.loads(line.decode('utf-8'))
-        
-        if data['type'] == 'gameFull':
-            bot_color = chess.WHITE if data['white'].get('id') == bot_id else chess.BLACK
-            moves = data['state']['moves'].split()
-        elif data['type'] == 'gameState':
-            moves = data['moves'].split()
-        else:
-            continue
+string move_to_uci(Move m) {
+    string s = "";
+    s += char('a' + (m.from & 7));
+    s += char('8' - (m.from >> 4));
+    s += char('a' + (m.to & 7));
+    s += char('8' - (m.to >> 4));
+    if (m.promo) s += 'q';
+    return s;
+}
 
-        board.reset()
-        for m in moves:
-            board.push_uci(m)
+void apply_uci_move(const string& uci) {
+    int f1 = uci[0] - 'a', r1 = '8' - uci[1];
+    int f2 = uci[2] - 'a', r2 = '8' - uci[3];
+    int from = (r1 << 4) | f1;
+    int to = (r2 << 4) | f2;
+    int p = board[from];
+    
+    // Рокировка
+    if ((p == wK || p == bK) && abs(f2 - f1) == 2) {
+        if (f2 == 6) { board[(r1 << 4) | 5] = board[(r1 << 4) | 7]; board[(r1 << 4) | 7] = EMPTY; }
+        if (f2 == 2) { board[(r1 << 4) | 3] = board[(r1 << 4) | 0]; board[(r1 << 4) | 0] = EMPTY; }
+    }
+    board[to] = (uci.length() == 5) ? (side == 0 ? wQ : bQ) : p;
+    board[from] = EMPTY;
+    side ^= 1;
+}
 
-        if not board.is_game_over() and board.turn == bot_color:
-            move = get_best_move(board)
-            if move:
-                requests.post(f"{API_URL}/bot/game/{game_id}/move/{move.uci()}", headers=HEADERS)
-                print(f"[{game_id}] Ход: {move.uci()}")
+int main() {
+    ios::sync_with_stdio(false);
+    cin.tie(nullptr);
+    init_board();
+    string line;
 
-def run_bot():
-    me = requests.get(f"{API_URL}/account", headers=HEADERS).json()
-    bot_id = me['id']
-    if me.get('title') != 'BOT':
-        upgrade_to_bot()
-    print(f"[+] Бот {me['username']} запущен!")
+    while (getline(cin, line)) {
+        if (line == "uci") {
+            cout << "id name CustomFishCPP\nid author You\nuciok\n" << flush;
+        } else if (line == "isready") {
+            cout << "readyok\n" << flush;
+        } else if (line.rfind("position", 0) == 0) {
+            init_board();
+            size_t moves_pos = line.find("moves");
+            if (moves_pos != string::npos) {
+                stringstream ss(line.substr(moves_pos + 6));
+                string m;
+                while (ss >> m) apply_uci_move(m);
+            }
+        } else if (line.rfind("go", 0) == 0) {
+            nodes = 0;
+            stop_search = false;
+            auto t0 = chrono::high_resolution_clock::now();
+            vector<Move> moves = generate_moves();
+            Move best_move = moves[0];
 
-    stream = requests.get(f"{API_URL}/stream/event", headers=HEADERS, stream=True)
-    for line in stream.iter_lines():
-        if not line: continue
-        event = json.loads(line.decode('utf-8'))
-        
-        if event['type'] == 'challenge':
-            ch_id = event['challenge']['id']
-            if event['challenge']['variant']['key'] == 'standard':
-                requests.post(f"{API_URL}/challenge/{ch_id}/accept", headers=HEADERS)
-                print(f"[+] Принят вызов {ch_id}")
-            else:
-                requests.post(f"{API_URL}/challenge/{ch_id}/decline", headers=HEADERS)
-                
-        elif event['type'] == 'gameStart':
-            game_id = event['game']['id']
-            threading.Thread(target=play_game, args=(game_id, bot_id)).start()
+            for (int d = 1; d <= MAX_DEPTH; d++) {
+                int alpha = -100000, beta = 100000;
+                Move current_best = moves[0];
+                for (const auto& m : moves) {
+                    int captured = board[m.to];
+                    if (captured == wK || captured == bK) continue;
+                    int moved = board[m.from];
+                    board[m.to] = m.promo ? m.promo : moved;
+                    board[m.from] = EMPTY;
+                    side ^= 1;
 
-if __name__ == "__main__":
-    run_bot()
+                    int score = -alphabeta(d - 1, -beta, -alpha);
+
+                    side ^= 1;
+                    board[m.from] = moved;
+                    board[m.to] = captured;
+
+                    if (stop_search) break;
+                    if (score > alpha) {
+                        alpha = score;
+                        current_best = m;
+                    }
+                }
+                if (!stop_search) best_move = current_best;
+                else break;
+            }
