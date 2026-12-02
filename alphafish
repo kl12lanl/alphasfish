@@ -9,18 +9,20 @@
 using namespace std;
 
 // === НАСТРОЙКИ ===
-const uint64_t MAX_NODES = 4000000; // Лимит 4 млн узлов
+const uint64_t MAX_NODES = 4000000; // Жесткий лимит 4 млн узлов на ход
 const int MAX_DEPTH = 14;
 // =================
 
 enum Piece { EMPTY = 0, wP, wN, wB, wR, wQ, wK, bP, bN, bB, bR, bQ, bK };
+
+// Флаги прав на рокировку (битовая маска)
+enum Castling { WK = 1, WQ = 2, BK = 4, BQ = 8 };
 
 const int PIECE_VAL[13] = {
     0, 100, 320, 330, 500, 900, 20000,
     -100, -320, -330, -500, -900, -20000
 };
 
-// Таблицы позиций (0x88 представление доски: 128 клеток)
 const int PAWN_PST[64] = {
      0,  0,  0,  0,  0,  0,  0,  0,
     50, 50, 50, 50, 50, 50, 50, 50,
@@ -43,12 +45,43 @@ const int KNIGHT_PST[64] = {
     -50,-40,-30,-30,-30,-30,-40,-50
 };
 
+const int BISHOP_PST[64] = {
+    -20,-10,-10,-10,-10,-10,-10,-20,
+    -10,  0,  0,  0,  0,  0,  0,-10,
+    -10,  0,  5, 10, 10,  5,  0,-10,
+    -10,  5,  5, 10, 10,  5,  5,-10,
+    -10,  0, 10, 10, 10, 10,  0,-10,
+    -10, 10, 10, 10, 10, 10, 10,-10,
+    -10,  5,  0,  0,  0,  0,  5,-10,
+    -20,-10,-10,-10,-10,-10,-10,-20
+};
+
+const int KING_PST[64] = {
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -30,-40,-40,-50,-50,-40,-40,-30,
+    -20,-30,-30,-40,-40,-30,-30,-20,
+    -10,-20,-20,-20,-20,-20,-20,-10,
+     20, 20,  0,  0,  0,  0, 20, 20,
+     20, 30, 10,  0,  0, 10, 30, 20
+};
+
 struct Move {
-    int from, to, promo, score;
+    int from, to, promo, flags, score;
+    // flags: 0 = обычный, 1 = рокировка, 2 = взятие на проходе (ep), 3 = двойной ход пешки
+};
+
+struct UndoState {
+    int captured;
+    int castle_rights;
+    int ep_square;
 };
 
 int board[128];
 int side = 0; // 0 = white, 1 = black
+int castle_rights = 15;
+int ep_square = -1;
 uint64_t nodes = 0;
 bool stop_search = false;
 
@@ -57,10 +90,24 @@ const int BISHOP_DIRS[4] = {-17, -15, 15, 17};
 const int ROOK_DIRS[4]   = {-16, -1, 1, 16};
 const int KING_DIRS[8]   = {-17, -16, -15, -1, 1, 15, 16, 17};
 
+// Маска сброса прав рокировки при ходе с/на клетку
+int castle_mask[128];
+
 inline bool is_white(int p) { return p >= wP && p <= wK; }
 inline bool is_black(int p) { return p >= bP && p <= bK; }
 
+void init_castle_mask() {
+    for (int i = 0; i < 128; i++) castle_mask[i] = 15;
+    castle_mask[0x70] &= ~WQ; // a1
+    castle_mask[0x77] &= ~WK; // h1
+    castle_mask[0x74] &= ~(WK | WQ); // e1
+    castle_mask[0x00] &= ~BQ; // a8
+    castle_mask[0x07] &= ~BK; // h8
+    castle_mask[0x04] &= ~(BK | BQ); // e8
+}
+
 void init_board() {
+    init_castle_mask();
     for (int i = 0; i < 128; i++) board[i] = EMPTY;
     int back_w[8] = {wR, wN, wB, wQ, wK, wB, wN, wR};
     int back_b[8] = {bR, bN, bB, bQ, bK, bB, bN, bR};
@@ -71,6 +118,135 @@ void init_board() {
         board[0x70 + i] = back_w[i];
     }
     side = 0;
+    castle_rights = 15;
+    ep_square = -1;
+}
+
+// Проверка: атакована ли клетка sq стороной by_side (0 = белые, 1 = черные)
+bool is_square_attacked(int sq, int by_side) {
+    // 1. Атака пешками
+    if (by_side == 0) {
+        if (!((sq + 15) & 0x88) && board[sq + 15] == wP) return true;
+        if (!((sq + 17) & 0x88) && board[sq + 17] == wP) return true;
+    } else {
+        if (!((sq - 15) & 0x88) && board[sq - 15] == bP) return true;
+        if (!((sq - 17) & 0x88) && board[sq - 17] == bP) return true;
+    }
+
+    // 2. Атака конями
+    int enemy_knight = (by_side == 0) ? wN : bN;
+    for (int d : KNIGHT_DIRS) {
+        int to = sq + d;
+        if (!(to & 0x88) && board[to] == enemy_knight) return true;
+    }
+
+    // 3. Атака королем
+    int enemy_king = (by_side == 0) ? wK : bK;
+    for (int d : KING_DIRS) {
+        int to = sq + d;
+        if (!(to & 0x88) && board[to] == enemy_king) return true;
+    }
+
+    // 4. Атака по диагоналям (Слон, Ферзь)
+    int enemy_bishop = (by_side == 0) ? wB : bB;
+    int enemy_queen  = (by_side == 0) ? wQ : bQ;
+    for (int d : BISHOP_DIRS) {
+        for (int to = sq + d; !(to & 0x88); to += d) {
+            int p = board[to];
+            if (p != EMPTY) {
+                if (p == enemy_bishop || p == enemy_queen) return true;
+                break;
+            }
+        }
+    }
+
+    // 5. Атака по прямым (Ладья, Ферзь)
+    int enemy_rook = (by_side == 0) ? wR : bR;
+    for (int d : ROOK_DIRS) {
+        for (int to = sq + d; !(to & 0x88); to += d) {
+            int p = board[to];
+            if (p != EMPTY) {
+                if (p == enemy_rook || p == enemy_queen) return true;
+                break;
+            }
+        }
+    }
+
+    return false;
+}
+
+int find_king(int king_side) {
+    int k = (king_side == 0) ? wK : bK;
+    for (int r = 0; r < 8; r++) {
+        for (int f = 0; f < 8; f++) {
+            int sq = (r << 4) | f;
+            if (board[sq] == k) return sq;
+        }
+    }
+    return -1;
+}
+
+bool in_check(int check_side) {
+    int k_sq = find_king(check_side);
+    return is_square_attacked(k_sq, check_side ^ 1);
+}
+
+UndoState make_move(const Move& m) {
+    UndoState u = {board[m.to], castle_rights, ep_square};
+    int moved = board[m.from];
+
+    board[m.to] = m.promo ? m.promo : moved;
+    board[m.from] = EMPTY;
+
+    // Взятие на проходе
+    if (m.flags == 2) {
+        if (side == 0) board[m.to + 16] = EMPTY;
+        else board[m.to - 16] = EMPTY;
+    }
+
+    // Рокировка (передвигаем ладью)
+    if (m.flags == 1) {
+        if (m.to == 0x76) { board[0x75] = wR; board[0x77] = EMPTY; } // O-O белые
+        else if (m.to == 0x72) { board[0x73] = wR; board[0x70] = EMPTY; } // O-O-O белые
+        else if (m.to == 0x06) { board[0x05] = bR; board[0x07] = EMPTY; } // O-O черные
+        else if (m.to == 0x02) { board[0x03] = bR; board[0x00] = EMPTY; } // O-O-O черные
+    }
+
+    // Обновляем поле взятия на проходе
+    if (m.flags == 3) {
+        ep_square = (side == 0) ? (m.from - 16) : (m.from + 16);
+    } else {
+        ep_square = -1;
+    }
+
+    castle_rights &= castle_mask[m.from];
+    castle_rights &= castle_mask[m.to];
+    side ^= 1;
+    return u;
+}
+
+void unmake_move(const Move& m, const UndoState& u) {
+    side ^= 1;
+    castle_rights = u.castle_rights;
+    ep_square = u.ep_square;
+
+    int moved = m.promo ? (side == 0 ? wP : bP) : board[m.to];
+    board[m.from] = moved;
+    board[m.to] = u.captured;
+
+    // Возврат пешки при взятии на проходе
+    if (m.flags == 2) {
+        if (side == 0) board[m.to + 16] = bP;
+        else board[m.to - 16] = wP;
+    }
+
+    // Возврат ладьи при рокировке
+    if (m.flags == 1) {
+        if (m.to == 0x76) { board[0x77] = wR; board[0x75] = EMPTY; }
+        else if (m.to == 0x72) { board[0x70] = wR; board[0x73] = EMPTY; }
+        else if (m.to == 0x06) { board[0x07] = bR; board[0x05] = EMPTY; }
+        else if (m.to == 0x02) { board[0x00] = bR; board[0x03] = EMPTY; }
+    }
 }
 
 int evaluate() {
@@ -86,14 +262,18 @@ int evaluate() {
             else if (p == bP) score -= PAWN_PST[sq64 ^ 56];
             else if (p == wN) score += KNIGHT_PST[sq64];
             else if (p == bN) score -= KNIGHT_PST[sq64 ^ 56];
+            else if (p == wB) score += BISHOP_PST[sq64];
+            else if (p == bB) score -= BISHOP_PST[sq64 ^ 56];
+            else if (p == wK) score += KING_PST[sq64];
+            else if (p == bK) score -= KING_PST[sq64 ^ 56];
         }
     }
     return side == 0 ? score : -score;
 }
 
-vector<Move> generate_moves() {
+vector<Move> generate_pseudo_moves() {
     vector<Move> moves;
-    moves.reserve(40);
+    moves.reserve(45);
     for (int r = 0; r < 8; r++) {
         for (int f = 0; f < 8; f++) {
             int sq = (r << 4) | f;
@@ -104,182 +284,30 @@ vector<Move> generate_moves() {
 
             if (p == wP) {
                 if (board[sq - 16] == EMPTY) {
-                    moves.push_back({sq, sq - 16, (r == 1) ? wQ : 0, (r == 1) ? 900 : 0});
-                    if (r == 6 && board[sq - 32] == EMPTY) moves.push_back({sq, sq - 32, 0, 0});
+                    if (r == 1) {
+                        for (int pr : {wQ, wR, wB, wN}) moves.push_back({sq, sq - 16, pr, 0, 900});
+                    } else {
+                        moves.push_back({sq, sq - 16, 0, 0, 0});
+                        if (r == 6 && board[sq - 32] == EMPTY) moves.push_back({sq, sq - 32, 0, 3, 0});
+                    }
                 }
                 for (int d : {-17, -15}) {
                     int to = sq + d;
-                    if (!(to & 0x88) && is_black(board[to]))
-                        moves.push_back({sq, to, (r == 1) ? wQ : 0, 1000 - PIECE_VAL[board[to]]});
+                    if (to & 0x88) continue;
+                    if (is_black(board[to])) {
+                        int cap_score = 1000 - PIECE_VAL[board[to]];
+                        if (r == 1) {
+                            for (int pr : {wQ, wR, wB, wN}) moves.push_back({sq, to, pr, 0, cap_score + 900});
+                        } else {
+                            moves.push_back({sq, to, 0, 0, cap_score});
+                        }
+                    } else if (to == ep_square) {
+                        moves.push_back({sq, to, 0, 2, 1100});
+                    }
                 }
             } else if (p == bP) {
                 if (board[sq + 16] == EMPTY) {
-                    moves.push_back({sq, sq + 16, (r == 6) ? bQ : 0, (r == 6) ? 900 : 0});
-                    if (r == 1 && board[sq + 32] == EMPTY) moves.push_back({sq, sq + 32, 0, 0});
-                }
-                for (int d : {15, 17}) {
-                    int to = sq + d;
-                    if (!(to & 0x88) && is_white(board[to]))
-                        moves.push_back({sq, to, (r == 6) ? bQ : 0, 1000 + PIECE_VAL[board[to]]});
-                }
-            } else if (p == wN || p == bN || p == wK || p == bK) {
-                const int* dirs = (p == wN || p == bN) ? KNIGHT_DIRS : KING_DIRS;
-                for (int i = 0; i < 8; i++) {
-                    int to = sq + dirs[i];
-                    if (to & 0x88) continue;
-                    int target = board[to];
-                    if (target == EMPTY) moves.push_back({sq, to, 0, 0});
-                    else if ((side == 0 && is_black(target)) || (side == 1 && is_white(target)))
-                        moves.push_back({sq, to, 0, 1000 + abs(PIECE_VAL[target])});
-                }
-            } else {
-                // Слон, Ладья, Ферзь
-                bool diag = (p == wB || p == bB || p == wQ || p == bQ);
-                bool orth = (p == wR || p == bR || p == wQ || p == bQ);
-                if (diag) {
-                    for (int d : BISHOP_DIRS) {
-                        for (int to = sq + d; !(to & 0x88); to += d) {
-                            int target = board[to];
-                            if (target == EMPTY) moves.push_back({sq, to, 0, 0});
-                            else {
-                                if ((side == 0 && is_black(target)) || (side == 1 && is_white(target)))
-                                    moves.push_back({sq, to, 0, 1000 + abs(PIECE_VAL[target])});
-                                break;
-                            }
-                        }
-                    }
-                }
-                if (orth) {
-                    for (int d : ROOK_DIRS) {
-                        for (int to = sq + d; !(to & 0x88); to += d) {
-                            int target = board[to];
-                            if (target == EMPTY) moves.push_back({sq, to, 0, 0});
-                            else {
-                                if ((side == 0 && is_black(target)) || (side == 1 && is_white(target)))
-                                    moves.push_back({sq, to, 0, 1000 + abs(PIECE_VAL[target])});
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    sort(moves.begin(), moves.end(), [](const Move& a, const Move& b) { return a.score > b.score; });
-    return moves;
-}
-
-int alphabeta(int depth, int alpha, int beta) {
-    nodes++;
-    if (nodes >= MAX_NODES) {
-        stop_search = true;
-        return evaluate();
-    }
-    if (depth == 0) return evaluate();
-
-    vector<Move> moves = generate_moves();
-    if (moves.empty()) return -90000;
-
-    int best = -100000;
-    for (const auto& m : moves) {
-        int captured = board[m.to];
-        if (captured == wK || captured == bK) return 90000 + depth; // Взятие короля = мат
-
-        int moved = board[m.from];
-        board[m.to] = m.promo ? m.promo : moved;
-        board[m.from] = EMPTY;
-        side ^= 1;
-
-        int score = -alphabeta(depth - 1, -beta, -alpha);
-
-        side ^= 1;
-        board[m.from] = moved;
-        board[m.to] = captured;
-
-        if (stop_search) return best;
-        if (score > best) best = score;
-        if (score > alpha) alpha = score;
-        if (alpha >= beta) break;
-    }
-    return best;
-}
-
-string move_to_uci(Move m) {
-    string s = "";
-    s += char('a' + (m.from & 7));
-    s += char('8' - (m.from >> 4));
-    s += char('a' + (m.to & 7));
-    s += char('8' - (m.to >> 4));
-    if (m.promo) s += 'q';
-    return s;
-}
-
-void apply_uci_move(const string& uci) {
-    int f1 = uci[0] - 'a', r1 = '8' - uci[1];
-    int f2 = uci[2] - 'a', r2 = '8' - uci[3];
-    int from = (r1 << 4) | f1;
-    int to = (r2 << 4) | f2;
-    int p = board[from];
-    
-    // Рокировка
-    if ((p == wK || p == bK) && abs(f2 - f1) == 2) {
-        if (f2 == 6) { board[(r1 << 4) | 5] = board[(r1 << 4) | 7]; board[(r1 << 4) | 7] = EMPTY; }
-        if (f2 == 2) { board[(r1 << 4) | 3] = board[(r1 << 4) | 0]; board[(r1 << 4) | 0] = EMPTY; }
-    }
-    board[to] = (uci.length() == 5) ? (side == 0 ? wQ : bQ) : p;
-    board[from] = EMPTY;
-    side ^= 1;
-}
-
-int main() {
-    ios::sync_with_stdio(false);
-    cin.tie(nullptr);
-    init_board();
-    string line;
-
-    while (getline(cin, line)) {
-        if (line == "uci") {
-            cout << "id name CustomFishCPP\nid author You\nuciok\n" << flush;
-        } else if (line == "isready") {
-            cout << "readyok\n" << flush;
-        } else if (line.rfind("position", 0) == 0) {
-            init_board();
-            size_t moves_pos = line.find("moves");
-            if (moves_pos != string::npos) {
-                stringstream ss(line.substr(moves_pos + 6));
-                string m;
-                while (ss >> m) apply_uci_move(m);
-            }
-        } else if (line.rfind("go", 0) == 0) {
-            nodes = 0;
-            stop_search = false;
-            auto t0 = chrono::high_resolution_clock::now();
-            vector<Move> moves = generate_moves();
-            Move best_move = moves[0];
-
-            for (int d = 1; d <= MAX_DEPTH; d++) {
-                int alpha = -100000, beta = 100000;
-                Move current_best = moves[0];
-                for (const auto& m : moves) {
-                    int captured = board[m.to];
-                    if (captured == wK || captured == bK) continue;
-                    int moved = board[m.from];
-                    board[m.to] = m.promo ? m.promo : moved;
-                    board[m.from] = EMPTY;
-                    side ^= 1;
-
-                    int score = -alphabeta(d - 1, -beta, -alpha);
-
-                    side ^= 1;
-                    board[m.from] = moved;
-                    board[m.to] = captured;
-
-                    if (stop_search) break;
-                    if (score > alpha) {
-                        alpha = score;
-                        current_best = m;
-                    }
-                }
-                if (!stop_search) best_move = current_best;
-                else break;
-            }
+                    if (r == 6) {
+                        for (int pr : {bQ, bR, bB, bN}) moves.push_back({sq, sq + 16, pr, 0, 900});
+                    } else {
+                        moves.push_back({sq, sq + 16, 0, 0, 0});
