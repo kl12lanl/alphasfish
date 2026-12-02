@@ -1,0 +1,17 @@
+name: Run Chess Bot
+on:
+  workflow_dispatch: # Запуск вручную кнопкой на GitHub
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile C++ Engine
+        run: g++ -O3 engine.cpp -o engine
+      - name: Install Python deps
+        run: pip install chess requests
+      - name: Start Bot
+        env:
+          LICHESS_TOKEN: ${{ secrets.LICHESS_TOKEN }}
+        run: python -u my_bot.py
