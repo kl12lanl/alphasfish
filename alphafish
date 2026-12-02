@@ -1,19 +1,21 @@
 import chess
 import chess.polyglot
+import chess.syzygy
 import requests
 import json
 import threading
+import time
 
-# === ВСТАВЬ СВОЙ ТОКЕН СЮДА ===
+# === НАСТРОЙКИ ===
 TOKEN = "lip_вставь_сюда_свой_токен"
 BOOK_PATH = "custom_book.bin"
+SYZYGY_PATH = "syzygy"  # Папка с эндшпильными базами (.rtbw и .rtbz)
 SEARCH_DEPTH = 4
-# ==============================
+# =================
 
 HEADERS = {"Authorization": f"Bearer {TOKEN}"}
 API_URL = "https://lichess.org"
 
-# --- МОЗГИ ДВИЖКА (Твой код оценки и поиска) ---
 PIECE_VALUES = {
     chess.PAWN: 100, chess.KNIGHT: 320, chess.BISHOP: 330,
     chess.ROOK: 500, chess.QUEEN: 900, chess.KING: 20000
@@ -45,7 +47,7 @@ BISHOP_PST = [
     -20,-10,-10,-10,-10,-10,-10,-20,
     -10,  0,  0,  0,  0,  0,  0,-10,
     -10,  0,  5, 10, 10,  5,  0,-10,
-    -10,  5, 5, 10, 10,  5,  5,-10,
+    -10,  5,  5, 10, 10,  5,  5,-10,
     -10,  0, 10, 10, 10, 10,  0,-10,
     -10, 10, 10, 10, 10, 10, 10,-10,
     -10,  5,  0,  0,  0,  0,  5,-10,
@@ -108,7 +110,8 @@ def order_moves(board):
     moves.sort(key=lambda m: (1000 if board.is_capture(m) else 0) + (900 if m.promotion else 0), reverse=True)
     return moves
 
-def alphabeta(board, depth, alpha, beta, maximizing):
+def alphabeta(board, depth, alpha, beta, maximizing, stats):
+    stats["nodes"] += 1
     if depth == 0 or board.is_game_over():
         return evaluate_board(board)
     moves = order_moves(board)
@@ -116,7 +119,7 @@ def alphabeta(board, depth, alpha, beta, maximizing):
         max_eval = -float('inf')
         for move in moves:
             board.push(move)
-            eval = alphabeta(board, depth - 1, alpha, beta, False)
+            eval = alphabeta(board, depth - 1, alpha, beta, False, stats)
             board.pop()
             max_eval = max(max_eval, eval)
             alpha = max(alpha, eval)
@@ -126,7 +129,7 @@ def alphabeta(board, depth, alpha, beta, maximizing):
         min_eval = float('inf')
         for move in moves:
             board.push(move)
-            eval = alphabeta(board, depth - 1, alpha, beta, True)
+            eval = alphabeta(board, depth - 1, alpha, beta, True, stats)
             board.pop()
             min_eval = min(min_eval, eval)
             beta = min(beta, eval)
@@ -134,32 +137,63 @@ def alphabeta(board, depth, alpha, beta, maximizing):
         return min_eval
 
 def get_best_move(board):
+    # 1. Дебютная книга (Начало игры)
     try:
         with chess.polyglot.open_reader(BOOK_PATH) as reader:
-            return reader.weighted_choice(board).move
+            move = reader.weighted_choice(board).move
+            print("[Книга дебютов] Мгновенный ход из теории")
+            return move
     except (FileNotFoundError, IndexError):
         pass
 
+    # 2. Эндшпильные таблицы Syzygy (Конец игры, <= 5 фигур)
+    if len(board.piece_map()) <= 5:
+        try:
+            with chess.syzygy.open_tablebase(SYZYGY_PATH) as tablebase:
+                best_tb_move = None
+                best_dtz = None
+                for move in board.legal_moves:
+                    board.push(move)
+                    dtz = -tablebase.probe_dtz(board)
+                    board.pop()
+                    # Выбираем ход с лучшим результатом до мата/обнуления
+                    if best_dtz is None or dtz > best_dtz:
+                        best_dtz = dtz
+                        best_tb_move = move
+                if best_tb_move:
+                    print("[База окончаний] Идеальный ход из Syzygy")
+                    return best_tb_move
+        except Exception:
+            pass
+
+    # 3. Основной расчет с замером скорости
+    stats = {"nodes": 0}
+    start_time = time.time()
     best_move = None
     maximizing = board.turn == chess.WHITE
     best_value = -float('inf') if maximizing else float('inf')
+
     for move in order_moves(board):
         board.push(move)
-        val = alphabeta(board, SEARCH_DEPTH - 1, -float('inf'), float('inf'), not maximizing)
+        val = alphabeta(board, SEARCH_DEPTH - 1, -float('inf'), float('inf'), not maximizing, stats)
         board.pop()
         if (maximizing and val > best_value) or (not maximizing and val < best_value):
             best_value = val
             best_move = move
+
+    elapsed = max(time.time() - start_time, 0.001)
+    nps = int(stats["nodes"] / elapsed)
+    print(f"[Расчет] Узлов: {stats['nodes']} | Время: {elapsed:.2f}с | Скорость: {nps} поз/сек")
     return best_move
 
-# --- СЕТЕВАЯ ЧАСТЬ (Свой клиент Lichess API) ---
+# --- СЕТЕВАЯ ЧАСТЬ LICHESS ---
 def upgrade_to_bot():
     res = requests.post(f"{API_URL}/bot/account/upgrade", headers=HEADERS)
     if res.status_code == 200:
-        print("[+] Аккаунт успешно переведен в статус BOT!")
+        print("[+] Аккаунт переведен в статус BOT!")
 
 def play_game(game_id, bot_id):
-    print(f"[*] Начинаю партию: {game_id}")
+    print(f"[*] Старт партии: {game_id}")
     stream = requests.get(f"{API_URL}/bot/game/stream/{game_id}", headers=HEADERS, stream=True)
     board = chess.Board()
     bot_color = None
@@ -184,17 +218,15 @@ def play_game(game_id, bot_id):
             move = get_best_move(board)
             if move:
                 requests.post(f"{API_URL}/bot/game/{game_id}/move/{move.uci()}", headers=HEADERS)
-                print(f"[{game_id}] Сделан ход: {move.uci()}")
+                print(f"[{game_id}] Ход: {move.uci()}")
 
 def run_bot():
-    # Проверяем профиль и переводим в бота
     me = requests.get(f"{API_URL}/account", headers=HEADERS).json()
     bot_id = me['id']
     if me.get('title') != 'BOT':
         upgrade_to_bot()
-    print(f"[+] Бот {me['username']} запущен и ждет вызовы!")
+    print(f"[+] Бот {me['username']} запущен!")
 
-    # Слушаем поток событий (входящие вызовы и старт игр)
     stream = requests.get(f"{API_URL}/stream/event", headers=HEADERS, stream=True)
     for line in stream.iter_lines():
         if not line: continue
@@ -202,7 +234,6 @@ def run_bot():
         
         if event['type'] == 'challenge':
             ch_id = event['challenge']['id']
-            # Принимаем только стандартные шахматы
             if event['challenge']['variant']['key'] == 'standard':
                 requests.post(f"{API_URL}/challenge/{ch_id}/accept", headers=HEADERS)
                 print(f"[+] Принят вызов {ch_id}")
