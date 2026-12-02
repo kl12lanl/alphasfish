@@ -1,0 +1,109 @@
+import chess
+import chess.polyglot
+import sys
+
+# Простая таблица ценности фигур (можешь менять под свой стиль)
+PIECE_VALUES = {
+    chess.PAWN: 100,
+    chess.KNIGHT: 320,
+    chess.BISHOP: 330,
+    chess.ROOK: 500,
+    chess.QUEEN: 900,
+    chess.KING: 20000
+}
+
+def evaluate_board(board):
+    if board.is_checkmate():
+        return -99999 if board.turn else 99999
+    if board.is_stalemate() or board.is_insufficient_material():
+        return 0
+    
+    score = 0
+    for piece_type, value in PIECE_VALUES.items():
+        score += len(board.pieces(piece_type, chess.WHITE)) * value
+        score -= len(board.pieces(piece_type, chess.BLACK)) * value
+    return score
+
+def alphabeta(board, depth, alpha, beta, maximizing):
+    if depth == 0 or board.is_game_over():
+        return evaluate_board(board)
+        
+    if maximizing:
+        max_eval = -float('inf')
+        for move in board.legal_moves:
+            board.push(move)
+            eval = alphabeta(board, depth - 1, alpha, beta, False)
+            board.pop()
+            max_eval = max(max_eval, eval)
+            alpha = max(alpha, eval)
+            if beta <= alpha:
+                break
+        return max_eval
+    else:
+        min_eval = float('inf')
+        for move in board.legal_moves:
+            board.push(move)
+            eval = alphabeta(board, depth - 1, alpha, beta, True)
+            board.pop()
+            min_eval = min(min_eval, eval)
+            beta = min(beta, eval)
+            if beta <= alpha:
+                break
+        return min_eval
+
+def get_best_move(board, depth=3, book_path="custom_book.bin"):
+    # 1. Сначала ищем ход в дебютной книге
+    try:
+        with chess.polyglot.open_reader(book_path) as reader:
+            entry = reader.weighted_choice(board)
+            return entry.move
+    except (FileNotFoundError, IndexError):
+        pass # Если книги нет или позиция вышла из дебюта — считаем сами
+
+    # 2. Алгоритм поиска лучшего хода
+    best_move = None
+    maximizing = board.turn == chess.WHITE
+    best_value = -float('inf') if maximizing else float('inf')
+    
+    for move in board.legal_moves:
+        board.push(move)
+        board_value = alphabeta(board, depth - 1, -float('inf'), float('inf'), not maximizing)
+        board.pop()
+        
+        if maximizing and board_value > best_value:
+            best_value = board_value
+            best_move = move
+        elif not maximizing and board_value < best_value:
+            best_value = board_value
+            best_move = move
+            
+    return best_move
+
+# Базовый цикл протокола UCI для подключения к шахматным программам
+def uci_loop():
+    board = chess.Board()
+    while True:
+        line = sys.stdin.readline().strip()
+        if line == "uci":
+            print("id name CustomFish")
+            print("id author You")
+            print("uciok")
+        elif line == "isready":
+            print("readyok")
+        elif line.startswith("position"):
+            parts = line.split(" ")
+            if "startpos" in parts:
+                board.reset()
+            if "moves" in parts:
+                moves_idx = parts.index("moves") + 1
+                for move_uci in parts[moves_idx:]:
+                    board.push_uci(move_uci)
+        elif line.startswith("go"):
+            move = get_best_move(board, depth=3)
+            print(f"bestmove {move.uci()}")
+        elif line == "quit":
+            break
+        sys.stdout.flush()
+
+if __name__ == "__main__":
+    uci_loop()
