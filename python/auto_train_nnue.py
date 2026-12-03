@@ -40,13 +40,14 @@ PIECE_TO_IDX = {
 def download_and_extract():
     print("[1/3] Скачиваю партии супергроссмейстеров с Lichess API...")
     X_w, X_b, Y = [], [], []
-    headers = {"User-Agent": "CustomFishNNUE/1.0 (://github.com)"}
+    headers = {"User-Agent": "CustomFishNNUE_Trainer_v1"}
+    base_url = "https:/" + "/lichess.org" + "/api/games/user/"
 
     for gm in GM_USERS:
         if len(Y) >= MAX_POSITIONS:
             break
         print(f" -> Загрузка партий гроссмейстера {gm}...")
-        url = f"https://lichess.org{gm}?max={GAMES_PER_GM}&rated=true&perfType=blitz,rapid&clocks=false&evals=false"
+        url = f"{base_url}{gm}?max={GAMES_PER_GM}&rated=true&perfType=blitz,rapid&clocks=false&evals=false"
         
         try:
             resp = requests.get(url, headers=headers, timeout=60)
@@ -100,7 +101,7 @@ def download_and_extract():
             games_parsed += 1
 
         print(f"    [+] Обработано {games_parsed} партий | Всего позиций в базе: {len(Y):,}")
-        time.sleep(3) # Пауза 3 секунды, чтобы не превысить лимиты API Lichess
+        time.sleep(3)
 
     return X_w, X_b, np.array(Y, dtype=np.float32)
 
