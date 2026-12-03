@@ -1,0 +1,28 @@
+name: Train NNUE Model
+
+on:
+  workflow_dispatch: # Запуск вручную кнопкой на GitHub
+
+permissions:
+  contents: write # Разрешаем GitHub сохранить готовый файл custom_net.nnue в репозиторий
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Скачиваем код репозитория
+        uses: actions/checkout@v4
+
+      - name: Устанавливаем библиотеки
+        run: pip install requests chess numpy
+
+      - name: Скачиваем партии GM и обучаем NNUE
+        run: python -u auto_train_nnue.py
+
+      - name: Сохраняем готовый custom_net.nnue в репозиторий
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@://github.com"
+          git add custom_net.nnue
+          git commit -m "Добавлена обученная нейросеть NNUE"
+          git push
