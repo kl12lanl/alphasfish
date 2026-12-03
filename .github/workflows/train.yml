@@ -15,9 +15,9 @@ jobs:
 
       - name: Устанавливаем библиотеки
         run: pip install requests chess numpy
-
-      - name: Скачиваем партии GM и обучаем NNUE
-        run:  python -u auto_train_nnue.py
+     
+      - name: Скачиваем партии GM и обучаем NNUE       
+     run: python -u python/auto_train_nnue.py
 
       - name: Сохраняем готовый custom_net.nnue в репозиторий
         run: |
