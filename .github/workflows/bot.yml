@@ -1,21 +1,47 @@
 name: Run Chess Bot
+
 on:
-  workflow_dispatch: # Запуск вручную кнопкой на GitHub
+  workflow_dispatch:
+  schedule:
+    - cron: '0 */6 * * *'
 
 jobs:
   run-bot:
     runs-on: ubuntu-latest
+    timeout-minutes: 355
+
     steps:
-      - uses: actions/checkout@v4
-      - name: Compile C++ Engine
-        run: g++ -O3 engine.cpp -o engine
-      - name: Install Python deps
-        run: pip install chess requests
-      - name: Start Bot
-        env:
-          LICHESS_TOKEN: ${{ secrets.LICHESS_TOKEN }}
-        run: python -u my_bot.py - name: Установка компилятора Rust
+      - name: Скачиваем код репозитория
+        uses: actions/checkout@v4
+
+      - name: Установка компилятора Rust
         uses: dtolnay/rust-toolchain@stable
 
       - name: Сборка Rust-движка
-        run: cargo build --release
+        run: |
+          if [ -f "Cargo.toml" ]; then
+            cargo build --release
+            cp target/release/custom_fish_rust ./engine
+          elif [ -f "rust/Cargo.toml" ]; then
+            cd rust && cargo build --release && cp target/release/custom_fish_rust ../engine
+          elif [ -f "main.rs" ]; then
+            rustc -O main.rs -o ./engine
+          elif [ -f "rust/main.rs" ]; then
+            rustc -O rust/main.rs -o ./engine
+          else
+            echo "Файл Rust не найден, компилируем C++"
+            g++ -O3 $(find . -name "engine.cpp" | head -n 1) -o ./engine
+          fi
+
+      - name: Установка библиотек Python
+        run: pip install chess requests
+
+      - name: Запуск бота
+        env:
+          LICHESS_TOKEN: ${{ secrets.LICHESS_TOKEN }}
+        run: |
+          if [ -f "my_bot.py" ]; then
+            python -u my_bot.py
+          else
+            python -u python/my_bot.py
+          fi
