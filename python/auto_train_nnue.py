@@ -40,6 +40,7 @@ PIECE_TO_IDX = {
 def download_and_extract():
     print("[1/3] Скачиваю партии супергроссмейстеров с Lichess API...")
     X_w, X_b, Y = [], [], []
+    headers = {"User-Agent": "CustomFishNNUE/1.0 (://github.com)"}
 
     for gm in GM_USERS:
         if len(Y) >= MAX_POSITIONS:
@@ -48,9 +49,10 @@ def download_and_extract():
         url = f"https://lichess.org{gm}?max={GAMES_PER_GM}&rated=true&perfType=blitz,rapid&clocks=false&evals=false"
         
         try:
-            resp = requests.get(url, timeout=60)
+            resp = requests.get(url, headers=headers, timeout=60)
             if resp.status_code != 200:
-                print(f"    [!] Не удалось скачать {gm} (код {resp.status_code}), пропускаю.")
+                print(f"    [!] Lichess вернул код {resp.status_code} для {gm}, пропускаю.")
+                time.sleep(5)
                 continue
         except Exception as e:
             print(f"    [!] Ошибка сети для {gm}: {e}")
@@ -98,13 +100,13 @@ def download_and_extract():
             games_parsed += 1
 
         print(f"    [+] Обработано {games_parsed} партий | Всего позиций в базе: {len(Y):,}")
-        time.sleep(1) # Небольшая пауза, чтобы не превысить лимиты API Lichess
+        time.sleep(3) # Пауза 3 секунды, чтобы не превысить лимиты API Lichess
 
     return X_w, X_b, np.array(Y, dtype=np.float32)
 
 def train_and_export(X_w, X_b, Y):
     if len(Y) == 0:
-        print("[-] Не удалось собрать позиции. Проверь интернет-соединение.")
+        print("[-] Не удалось собрать позиции. Проверь доступность Lichess API.")
         return
 
     print(f"\n[2/3] Обучаю нейросеть NNUE на {len(Y):,} позициях...")
@@ -175,7 +177,7 @@ def train_and_export(X_w, X_b, Y):
         f.write(W2_q.tobytes())
         f.write(struct.pack("<i", B2_q))
 
-    print(f"[ГОТОВО!] Файл '{OUT_NNUE}' создан! Положи его рядом со своим движком.")
+    print(f"[ГОТОВО!] Файл '{OUT_NNUE}' создан!")
 
 if __name__ == "__main__":
     Xw, Xb, Y_data = download_and_extract()
