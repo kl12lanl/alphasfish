@@ -1,10 +1,10 @@
 name: Train NNUE Model
 
 on:
-  workflow_dispatch: # Запуск вручную кнопкой на GitHub
+  workflow_dispatch:
 
 permissions:
-  contents: write # Разрешаем GitHub сохранить готовый файл custom_net.nnue в репозиторий
+  contents: write
 
 jobs:
   train:
@@ -15,14 +15,14 @@ jobs:
 
       - name: Устанавливаем библиотеки
         run: pip install requests chess numpy
-     
-      - name: Скачиваем партии GM и обучаем NNUE       
-     run: python -u python/auto_train_nnue.py
+
+      - name: Скачиваем партии GM и обучаем NNUE
+        run: python -u python/auto_train_nnue.py
 
       - name: Сохраняем готовый custom_net.nnue в репозиторий
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@://github.com"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
           git add custom_net.nnue
           git commit -m "Добавлена обученная нейросеть NNUE"
           git push
