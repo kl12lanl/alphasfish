@@ -1,0 +1,163 @@
+import chess
+import chess.pgn
+import numpy as np
+import struct
+import time
+
+# === НАСТРОЙКИ ОБУЧЕНИЯ ===
+PGN_FILE = "filtered_games.pgn"
+OUT_NNUE = "custom_net.nnue"
+MAX_POSITIONS = 250000  # Берем 250 тыс. позиций из твоих 25 000 партий
+EPOCHS = 15             # Сколько раз прогнать базу через нейросеть
+BATCH_SIZE = 256
+LR = 0.002              # Скорость обучения
+# ==========================
+
+INPUT_SIZE = 768
+HIDDEN_SIZE = 256
+
+PIECE_TO_IDX = {
+    (chess.PAWN, chess.WHITE): 0, (chess.KNIGHT, chess.WHITE): 1,
+    (chess.BISHOP, chess.WHITE): 2, (chess.ROOK, chess.WHITE): 3,
+    (chess.QUEEN, chess.WHITE): 4, (chess.KING, chess.WHITE): 5,
+    (chess.PAWN, chess.BLACK): 6, (chess.KNIGHT, chess.BLACK): 7,
+    (chess.BISHOP, chess.BLACK): 8, (chess.ROOK, chess.BLACK): 9,
+    (chess.QUEEN, chess.BLACK): 10, (chess.KING, chess.BLACK): 11
+}
+
+def extract_dataset():
+    print(f"[1/3] Извлекаю позиции из {PGN_FILE}...")
+    X_w, X_b, Y = [], [], []
+    games_count = 0
+
+    with open(PGN_FILE, "r", encoding="utf-8", errors="ignore") as f:
+        while len(Y) < MAX_POSITIONS:
+            game = chess.pgn.read_game(f)
+            if game is None:
+                break
+            
+            res_str = game.headers.get("Result", "*")
+            if res_str == "1-0": result = 1.0
+            elif res_str == "0-1": result = -1.0
+            elif res_str == "1/2-1/2": result = 0.0
+            else: continue
+
+            board = game.board()
+            moves = list(game.mainline_moves())
+            # Пропускаем первые 8 полуходов (дебют) и берем каждую 3-ю позицию
+            for ply, move in enumerate(moves):
+                board.push(move)
+                if ply < 8 or ply % 3 != 0 or board.is_check():
+                    continue
+                
+                # Кодируем фигуры (отдельно для белых и черных)
+                feats_w, feats_b = [], []
+                for sq, piece in board.piece_map().items():
+                    # В C++ 0x88 индексация: 0-й ряд сверху (a8=0), в python-chess a1=0
+                    sq_cpp = sq ^ 56
+                    p_w = PIECE_TO_IDX[(piece.piece_type, piece.color)]
+                    p_b = PIECE_TO_IDX[(piece.piece_type, not piece.color)]
+                    feats_w.append(p_w * 64 + sq_cpp)
+                    feats_b.append(p_b * 64 + (sq_cpp ^ 56))
+                
+                # Цель: результат партии с точки зрения стороны, чей сейчас ход
+                target = result if board.turn == chess.WHITE else -result
+                if board.turn == chess.WHITE:
+                    X_w.append(feats_w)
+                    X_b.append(feats_b)
+                else:
+                    X_w.append(feats_b)
+                    X_b.append(feats_w)
+                Y.append(target)
+
+                if len(Y) >= MAX_POSITIONS:
+                    break
+            
+            games_count += 1
+            if games_count % 2000 == 0:
+                print(f"    Обработано партий: {games_count} | Собрано позиций: {len(Y):,}")
+
+    print(f"[+] Сбор завершен! Всего позиций: {len(Y):,}")
+    return X_w, X_b, np.array(Y, dtype=np.float32)
+
+def train_and_export(X_w, X_b, Y):
+    print("[2/3] Инициализация и обучение нейросети NNUE (768 -> 256 -> 1)...")
+    rng = np.random.default_rng(42)
+    W1 = rng.normal(0, 0.05, (INPUT_SIZE, HIDDEN_SIZE)).astype(np.float32)
+    B1 = np.zeros(HIDDEN_SIZE, dtype=np.float32)
+    W2 = rng.normal(0, 0.05, (HIDDEN_SIZE * 2,)).astype(np.float32)
+    B2 = np.float32(0.0)
+
+    n = len(Y)
+    indices = np.arange(n)
+
+    for epoch in range(1, EPOCHS + 1):
+        t0 = time.time()
+        rng.shuffle(indices)
+        total_loss = 0.0
+
+        for start in range(0, n - BATCH_SIZE, BATCH_SIZE):
+            batch_idx = indices[start:start + BATCH_SIZE]
+            
+            # Формируем разреженные батчи
+            in_us = np.zeros((BATCH_SIZE, INPUT_SIZE), dtype=np.float32)
+            in_them = np.zeros((BATCH_SIZE, INPUT_SIZE), dtype=np.float32)
+            for i, idx in enumerate(batch_idx):
+                in_us[i, X_w[idx]] = 1.0
+                in_them[i, X_b[idx]] = 1.0
+            
+            y_true = Y[batch_idx]
+
+            # Прямой проход (Forward pass)
+            h_us_raw = in_us @ W1 + B1
+            h_them_raw = in_them @ W1 + B1
+            
+            # Clipped ReLU [0, 1]
+            h_us = np.clip(h_us_raw, 0.0, 1.0)
+            h_them = np.clip(h_them_raw, 0.0, 1.0)
+            
+            h_cat = np.concatenate([h_us, h_them], axis=1)
+            pred = np.tanh(h_cat @ W2 + B2) # Выход в диапазоне [-1, 1]
+
+            # Ошибка (MSE)
+            diff = pred - y_true
+            total_loss += np.mean(diff ** 2)
+
+            # Обратное распространение ошибки (Backprop)
+            d_out = (2.0 * diff * (1.0 - pred ** 2)) / BATCH_SIZE
+            d_W2 = h_cat.T @ d_out
+            d_B2 = np.sum(d_out)
+
+            d_h_cat = np.outer(d_out, W2)
+            d_h_us = d_h_cat[:, :HIDDEN_SIZE] * ((h_us_raw > 0.0) & (h_us_raw < 1.0))
+            d_h_them = d_h_cat[:, HIDDEN_SIZE:] * ((h_them_raw > 0.0) & (h_them_raw < 1.0))
+
+            d_W1 = in_us.T @ d_h_us + in_them.T @ d_h_them
+            d_B1 = np.sum(d_h_us + d_h_them, axis=0)
+
+            # Обновление весов
+            W1 -= LR * d_W1
+            B1 -= LR * d_B1
+            W2 -= LR * d_W2
+            B2 -= LR * d_B2
+
+        print(f"    Эпоха {epoch}/{EPOCHS} | Ошибка (Loss): {total_loss / (n // BATCH_SIZE):.4f} | Время: {time.time() - t0:.1f}с")
+
+    print(f"[3/3] Квантование весов в int16 и сохранение в {OUT_NNUE}...")
+    # Масштабируем float веса в целочисленный формат для C++ (активация 0..127, выход в сантипешках)
+    W1_q = np.clip(np.round(W1 * 127.0), -32000, 32000).astype(np.int16)
+    B1_q = np.clip(np.round(B1 * 127.0), -32000, 32000).astype(np.int16)
+    W2_q = np.clip(np.round(W2 * 400.0), -32000, 32000).astype(np.int16)
+    B2_q = np.int32(np.round(B2 * 400.0 * 64.0))
+
+    with open(OUT_NNUE, "wb") as f:
+        f.write(W1_q.tobytes())
+        f.write(B1_q.tobytes())
+        f.write(W2_q.tobytes())
+        f.write(struct.pack("<i", B2_q))
+
+    print(f"\n[УСПЕХ!] Файл '{OUT_NNUE}' создан! Положи его рядом с engine.exe.")
+
+if __name__ == "__main__":
+    Xw, Xb, Y_data = extract_dataset()
+    train_and_export(Xw, Xb, Y_data)
