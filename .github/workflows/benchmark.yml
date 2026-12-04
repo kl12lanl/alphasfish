@@ -1,4 +1,4 @@
-name: Honest Elo Benchmark (Fastchess vs Stockfish)
+name: Honest Elo Benchmark (100 Games vs Stockfish)
 
 on:
   workflow_dispatch:
@@ -18,19 +18,52 @@ jobs:
           cargo build --release
           cp target/release/custom_fish_rust ./engine
 
-      - name: Устанавливаем Stockfish и собираем Fastchess
+      - name: Устанавливаем Stockfish и python-chess
         run: |
           sudo apt-get update
-          sudo apt-get install -y stockfish g++ git make
-          git clone --depth 1 https://github.com
-          make -C fastchess -j2
-          cp fastchess/fastchess ./fastchess_cli
+          sudo apt-get install -y stockfish
+          pip install chess
 
       - name: Проводим честный матч на 100 партий (без книг и Syzygy)
         run: |
-          ./fastchess_cli \
-            -engine name="AlphaFish_Rust" cmd=./engine \
-            -engine name="Stockfish_2000" cmd=/usr/games/stockfish option.UCI_LimitStrength=true option.UCI_Elo=2000 \
-            -each tc=5+0.05 \
-            -rounds 50 -games 2 -repeat -concurrency 2 \
-            -pgnout file=benchmark_match.pgn
+          python -u -c '
+          import chess, chess.engine, random, math
+
+          e_rust = chess.engine.SimpleEngine.popen_uci("./engine")
+          e_sf = chess.engine.SimpleEngine.popen_uci("/usr/games/stockfish")
+          e_sf.configure({"UCI_LimitStrength": True, "UCI_Elo": 2000})
+
+          wins, draws, losses = 0, 0, 0
+          for i in range(50):
+              # Генерируем случайный дебют из 4 полуходов для разнообразия пар
+              start_board = chess.Board()
+              for _ in range(4):
+                  moves = list(start_board.legal_moves)
+                  if not moves: break
+                  start_board.push(random.choice(moves))
+
+              for color in [chess.WHITE, chess.BLACK]:
+                  b = start_board.copy()
+                  while not b.is_game_over(claim_draw=True) and b.fullmove_number <= 150:
+                      eng = e_rust if b.turn == color else e_sf
+                      res = eng.play(b, chess.engine.Limit(time=0.08))
+                      b.push(res.move)
+                  r = b.result(claim_draw=True)
+                  if (r == "1-0" and color == chess.WHITE) or (r == "0-1" and color == chess.BLACK):
+                      wins += 1
+                  elif (r == "0-1" and color == chess.WHITE) or (r == "1-0" and color == chess.BLACK):
+                      losses += 1
+                  else:
+                      draws += 1
+              if (i + 1) % 10 == 0:
+                  print(f"[Партий: {(i+1)*2}/100] Счёт AlphaFish vs SF_2000: +{wins} ={draws} -{losses}")
+
+          e_rust.quit()
+          e_sf.quit()
+          score = (wins + 0.5 * draws) / 100.0
+          score = max(0.01, min(0.99, score))
+          elo_diff = -400.0 * math.log10(1.0 / score - 1.0)
+          print(f"\n=== ИТОГ 100 ПАРТИЙ (БЕЗ КНИГ И SYZYGY) ===")
+          print(f"Побед: {wins} | Ничьих: {draws} | Поражений: {losses}")
+          print(f"Разница Эло: {elo_diff:+.1f} | Реальный рейтинг голого ядра: ~{2000 + elo_diff:.0f} Эло")
+          '
