@@ -1,4 +1,4 @@
-name: Train NNUE Model
+name: Train NNUE Model (GM + Self-Play)
 
 on:
   workflow_dispatch:
@@ -13,16 +13,37 @@ jobs:
       - name: Скачиваем код репозитория
         uses: actions/checkout@v4
 
-      - name: Устанавливаем библиотеки
+      - name: Устанавливаем Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Компилируем движок для быстрого Self-Play (100 мс/ход)
+        run: |
+          if [ -f "Cargo.toml" ]; then
+            sed -i 's/TIME_LIMIT_MS: u128 = 1000/TIME_LIMIT_MS: u128 = 100/' src/main.rs
+            cargo build --release
+            cp target/release/custom_fish_rust ./engine
+          elif [ -f "main.rs" ]; then
+            sed -i 's/TIME_LIMIT_MS: u128 = 1000/TIME_LIMIT_MS: u128 = 100/' main.rs
+            rustc -O main.rs -o ./engine
+          else
+            CPP_FILE=$(find . -name "engine.cpp" | head -n 1)
+            sed -i 's/TIME_LIMIT_MS = 1000/TIME_LIMIT_MS = 100/' "$CPP_FILE"
+            g++ -O3 "$CPP_FILE" -o ./engine
+          fi
+
+      - name: Устанавливаем библиотеки Python
         run: pip install requests chess numpy
 
-      - name: Скачиваем партии GM и обучаем NNUE
+      - name: Игра бота с самим собой (200 партий Self-Play)
+        run: python -u python/self_play.py
+
+      - name: Обучаем NNUE на партиях GM + Self-Play
         run: python -u python/auto_train_nnue.py
 
-      - name: Сохраняем готовый custom_net.nnue в репозиторий
+      - name: Сохраняем обновленный custom_net.nnue в репозиторий
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.email "github-actions[bot]@https://github.com"
           git add custom_net.nnue
-          git commit -m "Добавлена обученная нейросеть NNUE"
+          git commit -m "Обновлена нейросеть NNUE (GM + Self-Play)"
           git push
