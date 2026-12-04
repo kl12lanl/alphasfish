@@ -47,3 +47,12 @@ jobs:
           git add custom_net.nnue self_play_games.pgn
           git commit -m "Новое поколение NNUE (+200 партий Self-Play)"
           git push
+      - name: Сохраняем нейросеть и партии в репозиторий (с защитой от конфликтов)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "bot@example.com"
+          git add custom_net.nnue self_play_games.pgn
+          git commit -m "Новое поколение NNUE (Rust + C++ Self-Play)"
+          git fetch origin main
+          git merge -s recursive -X ours origin/main -m "Слияние с изменениями в main"
+          git push
