@@ -245,7 +245,7 @@ if (pos != string::npos) {
 stringstream ss(line.substr(pos + 6));
 string m_str;
 while (ss >> m_str) {
-vector mv; gen_moves(b, mv, false);
+vector<Move> mv; gen_moves(b, mv, false);
 for (auto& m : mv) if (uci_str(m) == m_str) {
 Undo u = b.make(m);
 if (!b.attacked((b.side ^ 1) == 0 ? b.wk : b.bk, b.side)) {
@@ -260,7 +260,7 @@ b.unmake(m, u);
 } else if (line.rfind("go", 0) == 0) {
 b.nodes = 0; b.stop = false; b.t_start = chrono::steady_clock::now();
 active_time_ms = parse_cpp_time(line, b.side);
-vector mv, legal; gen_moves(b, mv, false);
+vector<Move> mv, legal; gen_moves(b, mv, false);
 for (auto& m : mv) {
 Undo u = b.make(m);
 if (!b.attacked((b.side ^ 1) == 0 ? b.wk : b.bk, b.side)) legal.push_back(m);
