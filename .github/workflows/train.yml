@@ -1,14 +1,22 @@
-name: Train NNUE Model (GM + Self-Play)
+name: Nightly NNUE Marathon (Rust + C++ Self-Play)
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '0 21 * * *' # Страховочный запуск раз в сутки, если эстафета вдруг прервалась
+
+concurrency:
+  group: nnue-training
+  cancel-in-progress: false
 
 permissions:
   contents: write
+  actions: write # Разрешаем воркфлоу запускать следующий цикл самого себя
 
 jobs:
   train:
     runs-on: ubuntu-latest
+    timeout-minutes: 340 # 5 часов 40 минут на одну смену
     steps:
       - name: Скачиваем код репозитория
         uses: actions/checkout@v4
@@ -16,43 +24,52 @@ jobs:
       - name: Устанавливаем Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Компилируем движок для быстрого Self-Play (100 мс/ход)
+      - name: Компилируем оба движка (Rust + C++) на 100 мс/ход
         run: |
           if [ -f "Cargo.toml" ]; then
             sed -i 's/DEFAULT_TIME_MS: u128 = 1000/DEFAULT_TIME_MS: u128 = 100/' src/types.rs
             cargo build --release
-            cp target/release/custom_fish_rust ./engine
-          elif [ -f "main.rs" ]; then
-            sed -i 's/DEFAULT_TIME_MS: u128 = 1000/DEFAULT_TIME_MS: u128 = 100/' main.rs
-            rustc -O main.rs -o ./engine
-          else
-            CPP_FILE=$(find . -name "engine.cpp" | head -n 1)
-            sed -i 's/TIME_LIMIT_MS = 1000/TIME_LIMIT_MS = 100/' "$CPP_FILE"
-            g++ -O3 "$CPP_FILE" -o ./engine
+            cp target/release/custom_fish_rust ./engine_rust
+          fi
+          if [ -f "c++files/engine.cpp" ]; then
+            sed -i 's/DEFAULT_TIME_MS = 1000/DEFAULT_TIME_MS = 100/' c++files/board.hpp 2>/dev/null || true
+            g++ -O3 c++files/engine.cpp -o ./engine_cpp
           fi
 
       - name: Устанавливаем библиотеки Python
         run: pip install requests chess numpy
 
-      - name: Игра бота с самим собой (200 партий Self-Play)
-        run: python -u python/self_play.py
-
-      - name: Обучаем NNUE на партиях GM + Self-Play
-        run: python -u python/auto_train_nnue.py
-
-      - name: Сохраняем обновленный custom_net.nnue и партии в репозиторий
+      - name: Непрерывный марафон (Self-Play + NNUE + автосохранение)
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "bot@example.com"
-          git add custom_net.nnue self_play_games.pgn
-          git commit -m "Новое поколение NNUE (+200 партий Self-Play)"
-          git push
-      - name: Сохраняем нейросеть и партии в репозиторий (с защитой от конфликтов)
+
+          START_TIME=$(date +%s)
+          MAX_SECONDS=$((5 * 3600)) # 5 часов непрерывной тренировки
+          GEN=1
+
+          while [ $(( $(date +%s) - START_TIME )) -lt $MAX_SECONDS ]; do
+            echo "===================================================="
+            echo "=== МАРАФОН: ПОКОЛЕНИЕ #$GEN ==="
+            echo "===================================================="
+
+            python -u python/self_play.py
+            python -u python/auto_train_nnue.py
+
+            git add custom_net.nnue self_play_games.pgn
+            git commit -m "Марафон: поколение #$GEN (+400 партий Rust+C++)" || echo "Нет новых изменений"
+            git fetch origin main
+            git merge -s recursive -X ours origin/main -m "Слияние с main" || true
+            git push
+
+            GEN=$((GEN + 1))
+          done
+
+      - name: Передаем эстафету следующему 5-часовому циклу
+        if: always() # Сработает даже если время смены вышло
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "bot@example.com"
-          git add custom_net.nnue self_play_games.pgn
-          git commit -m "Новое поколение NNUE (Rust + C++ Self-Play)"
-          git fetch origin main
-          git merge -s recursive -X ours origin/main -m "Слияние с изменениями в main"
-          git push
+          curl -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            https://github.com{{ github.repository }}/actions/workflows/train.yml/dispatches \
+            -d '{"ref":"main"}'
