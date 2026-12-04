@@ -3,7 +3,7 @@ use std::io::{self, BufRead, Read, Write};
 use std::time::Instant;
 
 // === НАСТРОЙКИ ===
-const TIME_LIMIT_MS: u128 = 1000; // 1 секунда на ход (~4 000 000+ NPS)
+const TIME_LIMIT_MS: u128 = 1000;
 const MAX_DEPTH: usize = 20;
 const NNUE_FILE: &str = "custom_net.nnue";
 const INPUT_SIZE: usize = 768;
@@ -170,8 +170,8 @@ impl Engine {
 
     fn init_board(&mut self) {
         self.board = [0; 128];
-        let back_w: [u8; 8] =;
-        let back_b: [u8; 8] =;
+        let back_w = 0x0402030506030204u64.to_be_bytes();
+        let back_b = 0x0a08090b0c09080au64.to_be_bytes();
         for i in 0..8 {
             self.board[i] = back_b[i];
             self.board[0x10 + i] = 7;
@@ -313,8 +313,7 @@ impl Engine {
         for &d in &ROOK_DIRS {
             let mut to = sq_i + d;
             while (to & 0x88) == 0 {
-#Используйте код с осторожностью
-let p = self.board[to as usize];
+                let p = self.board[to as usize];
 if p != 0 {
 if p == enemy_rook || p == enemy_queen {
 return true;
