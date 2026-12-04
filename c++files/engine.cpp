@@ -1,11 +1,14 @@
 #include "board.hpp"
 #include "zobrist.hpp"
+#include "eval_extra.hpp"
 #include <sstream>
 
 const size_t TT_SIZE = 1 << 20;
 vector<TTEntry> tt(TT_SIZE);
+vector<uint64_t> hash_hist;
 int killers[64][2];
 int history_tab[13][128];
+int active_time_ms = DEFAULT_TIME_MS;
 
 uint64_t calc_hash(const Board& b) {
     uint64_t h = 0;
@@ -18,6 +21,14 @@ uint64_t calc_hash(const Board& b) {
     if (b.ep != -1) h ^= zobrist.ep[b.ep];
     if (b.side == 1) h ^= zobrist.side;
     return h;
+}
+
+bool is_repetition(uint64_t h) {
+    int n = (int)hash_hist.size();
+    for (int i = n - 3; i >= 0; i -= 2) {
+        if (hash_hist[i] == h) return true;
+    }
+    return false;
 }
 
 void gen_moves(Board& b, vector<Move>& mv, bool caps_only, int tt_move = 0) {
@@ -105,7 +116,7 @@ void gen_moves(Board& b, vector<Move>& mv, bool caps_only, int tt_move = 0) {
 
 int quiesce(Board& b, int alpha, int beta) {
     b.nodes++;
-    int sp = b.eval();
+    int sp = b.eval() + eval_hybrid_bonus(b);
     if (sp >= beta) return beta;
     if (sp > alpha) alpha = sp;
     if (b.ply >= 60) return sp;
@@ -123,6 +134,9 @@ int quiesce(Board& b, int alpha, int beta) {
 }
 
 int search(Board& b, int depth, int alpha, int beta, bool allow_null) {
+    uint64_t h = calc_hash(b);
+    if (b.ply > 0 && is_repetition(h)) return 0;
+
     bool in_chk = b.attacked(b.side == 0 ? b.wk : b.bk, b.side ^ 1);
     if (in_chk) depth++;
     if (depth <= 0 || b.ply >= 60) return quiesce(b, alpha, beta);
@@ -130,10 +144,9 @@ int search(Board& b, int depth, int alpha, int beta, bool allow_null) {
     b.nodes++;
     if (!(b.nodes & 4095)) {
         auto ms = chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now() - b.t_start).count();
-        if (ms >= DEFAULT_TIME_MS) { b.stop = true; return b.eval(); }
+        if (ms >= active_time_ms) { b.stop = true; return b.eval() + eval_hybrid_bonus(b); }
     }
 
-    uint64_t h = calc_hash(b);
     size_t idx = h & (TT_SIZE - 1);
     int tt_move = 0;
     if (tt[idx].key == h) {
@@ -153,8 +166,10 @@ int search(Board& b, int depth, int alpha, int beta, bool allow_null) {
         if (nsc >= beta) return beta;
     }
 
+    hash_hist.push_back(h);
     vector<Move> mv; gen_moves(b, mv, false, tt_move);
     int orig_a = alpha, legal = 0, best = -100000, best_code = 0;
+
     for (auto& m : mv) {
         bool is_cap = b.sq[m.to] != 0 || m.flags == 2;
         uint8_t mp = b.sq[m.from];
@@ -173,7 +188,7 @@ int search(Board& b, int depth, int alpha, int beta, bool allow_null) {
             if (sc > alpha && sc < beta) sc = -search(b, depth - 1, -beta, -alpha, true);
         }
         b.unmake(m, u);
-        if (b.stop) return best;
+        if (b.stop) { hash_hist.pop_back(); return best; }
 
         if (sc > best) {
             best = sc;
@@ -191,6 +206,8 @@ int search(Board& b, int depth, int alpha, int beta, bool allow_null) {
             }
         }
     }
+    hash_hist.pop_back();
+
     if (!legal) return in_chk ? -90000 - depth : 0;
 
     uint8_t flag = best <= orig_a ? 1 : (best >= beta ? 2 : 0);
@@ -212,29 +229,37 @@ int main() {
     Board b; b.init();
     string line;
     while (getline(cin, line)) {
-        if (line == "uci") cout << "id name CustomFishCpp Pro NNUE\nuciok\n" << flush;
+        if (line == "uci") cout << "id name CustomFishCpp Hybrid NNUE\nuciok\n" << flush;
         else if (line == "isready") cout << "readyok\n" << flush;
         else if (line == "ucinewgame") {
             fill(tt.begin(), tt.end(), TTEntry());
             memset(killers, 0, sizeof(killers));
-            memset(history_tab, 0, sizeof(history_tab));
-        } else if (line.rfind("position", 0) == 0) {
-            b.init();
-            size_t pos = line.find("moves");
-            if (pos != string::npos) {
-                stringstream ss(line.substr(pos + 6));
-                string m_str;
-                while (ss >> m_str) {
+memset(history_tab, 0, sizeof(history_tab));
+hash_hist.clear();
+} else if (line.rfind("position", 0) == 0) {
+b.init();
+hash_hist.clear();
+hash_hist.push_back(calc_hash(b));
+size_t pos = line.find("moves");
+if (pos != string::npos) {
+stringstream ss(line.substr(pos + 6));
+string m_str;
+while (ss >> m_str) {
 vector mv; gen_moves(b, mv, false);
 for (auto& m : mv) if (uci_str(m) == m_str) {
 Undo u = b.make(m);
-if (!b.attacked((b.side ^ 1) == 0 ? b.wk : b.bk, b.side)) { b.ply = 0; memcpy(b.acc[0], b.acc[1], sizeof(b.acc[0])); break; }
+if (!b.attacked((b.side ^ 1) == 0 ? b.wk : b.bk, b.side)) {
+b.ply = 0; memcpy(b.acc[0], b.acc[1], sizeof(b.acc[0]));
+hash_hist.push_back(calc_hash(b));
+break;
+}
 b.unmake(m, u);
 }
 }
 }
 } else if (line.rfind("go", 0) == 0) {
 b.nodes = 0; b.stop = false; b.t_start = chrono::steady_clock::now();
+active_time_ms = parse_cpp_time(line, b.side);
 vector mv, legal; gen_moves(b, mv, false);
 for (auto& m : mv) {
 Undo u = b.make(m);
