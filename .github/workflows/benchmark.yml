@@ -1,0 +1,32 @@
+name: Honest Elo Benchmark (Cutechess vs Stockfish)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Скачиваем репозиторий
+        uses: actions/checkout@v4
+
+      - name: Устанавливаем Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Компилируем голый Rust-движок
+        run: |
+          cargo build --release
+          cp target/release/custom_fish_rust ./engine
+
+      - name: Устанавливаем Cutechess-CLI и Stockfish
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cutechess stockfish
+
+      - name: Проводим честный матч на 100 партий (без книг и Syzygy)
+        run: |
+          cutechess-cli \
+            -engine name="AlphaFish_Rust" cmd=./engine proto=uci \
+            -engine name="Stockfish_2000" cmd=/usr/games/stockfish proto=uci option.UCI_LimitStrength=true option.UCI_Elo=2000 \
+            -each tc=5+0.05 \
+            -games 100 -repeat -concurrency 2 -pgnout benchmark_match.pg
