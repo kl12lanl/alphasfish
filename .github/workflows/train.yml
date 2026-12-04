@@ -19,11 +19,11 @@ jobs:
       - name: Компилируем движок для быстрого Self-Play (100 мс/ход)
         run: |
           if [ -f "Cargo.toml" ]; then
-            sed -i 's/TIME_LIMIT_MS: u128 = 1000/TIME_LIMIT_MS: u128 = 100/' src/main.rs
+            sed -i 's/DEFAULT_TIME_MS: u128 = 1000/DEFAULT_TIME_MS: u128 = 100/' src/types.rs
             cargo build --release
             cp target/release/custom_fish_rust ./engine
           elif [ -f "main.rs" ]; then
-            sed -i 's/TIME_LIMIT_MS: u128 = 1000/TIME_LIMIT_MS: u128 = 100/' main.rs
+            sed -i 's/DEFAULT_TIME_MS: u128 = 1000/DEFAULT_TIME_MS: u128 = 100/' main.rs
             rustc -O main.rs -o ./engine
           else
             CPP_FILE=$(find . -name "engine.cpp" | head -n 1)
@@ -39,11 +39,11 @@ jobs:
 
       - name: Обучаем NNUE на партиях GM + Self-Play
         run: python -u python/auto_train_nnue.py
-    
+
       - name: Сохраняем обновленный custom_net.nnue и партии в репозиторий
-        run:
-       git config user.name "github-actions[bot]"
-       git config user.email "github-actions[bot]@://github.com"
-       git add custom_net.nnue self_play_games.pgn
-       git commit -m "Новое поколение NNUE (+200 партий Self-Play)"
-       git push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "bot@example.com"
+          git add custom_net.nnue self_play_games.pgn
+          git commit -m "Новое поколение NNUE (+200 партий Self-Play)"
+          git push
