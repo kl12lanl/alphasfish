@@ -1,4 +1,4 @@
-se std::fs::File;
+use std::fs::File;
 use std::io::{self, BufRead, Read, Write};
 use std::time::Instant;
 
@@ -74,7 +74,6 @@ impl NNUEWeights {
             }
         }
 
-        // Базовая инициализация, если файл custom_net.nnue не найден
         let base_vals = [100, 320, 330, 500, 900, 0, -100, -320, -330, -500, -900, 0];
         for p in 0..12 {
             for sq in 0..64 {
@@ -171,8 +170,8 @@ impl Engine {
 
     fn init_board(&mut self) {
         self.board = [0; 128];
-        let back_w =;
-        let back_b =;
+        let back_w: [u8; 8] =;
+        let back_b: [u8; 8] =;
         for i in 0..8 {
             self.board[i] = back_b[i];
             self.board[0x10 + i] = 7;
@@ -313,7 +312,8 @@ impl Engine {
         let enemy_rook = if by_side == 0 { 4 } else { 10 };
         for &d in &ROOK_DIRS {
             let mut to = sq_i + d;
-while (to & 0x88) == 0 {
+            while (to & 0x88) == 0 {
+#Используйте код с осторожностью
 let p = self.board[to as usize];
 if p != 0 {
 if p == enemy_rook || p == enemy_queen {
