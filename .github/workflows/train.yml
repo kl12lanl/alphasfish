@@ -39,11 +39,11 @@ jobs:
 
       - name: Обучаем NNUE на партиях GM + Self-Play
         run: python -u python/auto_train_nnue.py
-
-      - name: Сохраняем обновленный custom_net.nnue в репозиторий
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@https://github.com"
-          git add custom_net.nnue
-          git commit -m "Обновлена нейросеть NNUE (GM + Self-Play)"
-          git push
+    
+      - name: Сохраняем обновленный custom_net.nnue и партии в репозиторий
+        run:
+       git config user.name "github-actions[bot]"
+       git config user.email "github-actions[bot]@://github.com"
+       git add custom_net.nnue self_play_games.pgn
+       git commit -m "Новое поколение NNUE (+200 партий Self-Play)"
+       git push
