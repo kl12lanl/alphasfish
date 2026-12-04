@@ -1,4 +1,4 @@
-name: Honest Elo Benchmark (Cutechess vs Stockfish)
+name: Honest Elo Benchmark (Fastchess vs Stockfish)
 
 on:
   workflow_dispatch:
@@ -18,15 +18,19 @@ jobs:
           cargo build --release
           cp target/release/custom_fish_rust ./engine
 
-      - name: Устанавливаем Cutechess-CLI и Stockfish
+      - name: Устанавливаем Stockfish и собираем Fastchess
         run: |
           sudo apt-get update
-          sudo apt-get install -y cutechess stockfish
+          sudo apt-get install -y stockfish g++ git make
+          git clone --depth 1 https://github.com
+          make -C fastchess -j2
+          cp fastchess/fastchess ./fastchess_cli
 
       - name: Проводим честный матч на 100 партий (без книг и Syzygy)
         run: |
-          cutechess-cli \
-            -engine name="AlphaFish_Rust" cmd=./engine proto=uci \
-            -engine name="Stockfish_2000" cmd=/usr/games/stockfish proto=uci option.UCI_LimitStrength=true option.UCI_Elo=2000 \
+          ./fastchess_cli \
+            -engine name="AlphaFish_Rust" cmd=./engine \
+            -engine name="Stockfish_2000" cmd=/usr/games/stockfish option.UCI_LimitStrength=true option.UCI_Elo=2000 \
             -each tc=5+0.05 \
-            -games 100 -repeat -concurrency 2 -pgnout benchmark_match.pg
+            -rounds 50 -games 2 -repeat -concurrency 2 \
+            -pgnout file=benchmark_match.pgn
