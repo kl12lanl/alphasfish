@@ -455,7 +455,7 @@ _ => {}
 }
 }
 }
-fn generate_pseudo_moves(&self, moves: &mut Vec) {
+    fn generate_pseudo_moves(&self, moves: &mut Vec<Move>) {
 moves.clear();
 for r in 0..8 {
 let r16 = r << 4;
