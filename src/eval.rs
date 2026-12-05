@@ -79,6 +79,21 @@ const KING_EG_PST: [i32; 64] = [
 
 impl Engine {
     #[inline(always)]
+    fn count_mobility(&self, sq: usize, dirs: &[i32]) -> i32 {
+        let mut cnt = 0;
+        let sq_i = sq as i32;
+        for &d in dirs {
+            let mut to = sq_i + d;
+            while (to & 0x88) == 0 {
+                cnt += 1;
+                if self.board[to as usize] != 0 { break; }
+                to += d;
+            }
+        }
+        cnt
+    }
+
+    #[inline(always)]
     pub fn evaluate_hybrid(&self) -> i32 {
         let mut mg = 0;
         let mut eg = 0;
@@ -96,21 +111,38 @@ impl Engine {
             let r16 = r << 4;
             let r8 = r << 3;
             for f in 0..8 {
-                let p = self.board[r16 | f];
+                let sq = r16 | f;
+                let p = self.board[sq];
                 if p == 0 { continue; }
                 let sw = r8 | f;
                 let sb = sw ^ 56;
                 match p {
                     1 => { mg += 100 + PAWN_PST[sw]; eg += 115 + PAWN_PST[sw]; wp[f] += 1; if r < wmin[f] { wmin[f] = r; } }
                     2 => { mg += 320 + KNIGHT_PST[sw]; eg += 310 + KNIGHT_PST[sw]; phase += 1; wm += 320; }
-                    3 => { mg += 330 + BISHOP_PST[sw]; eg += 335 + BISHOP_PST[sw]; phase += 1; wb += 1; wm += 330; }
-                    4 => { mg += 500 + ROOK_PST[sw]; eg += 525 + ROOK_PST[sw]; phase += 2; wm += 500; }
+                    3 => {
+                        let mob = (self.count_mobility(sq, &[-17, -15, 15, 17]) - 6) * 4;
+                        mg += 330 + BISHOP_PST[sw] + mob; eg += 335 + BISHOP_PST[sw] + mob;
+                        phase += 1; wb += 1; wm += 330;
+                    }
+                    4 => {
+                        let mob = (self.count_mobility(sq, &[-16, 16, -1, 1]) - 7) * 3;
+                        mg += 500 + ROOK_PST[sw] + mob; eg += 525 + ROOK_PST[sw] + mob;
+                        phase += 2; wm += 500;
+                    }
                     5 => { mg += 900 + QUEEN_PST[sw]; eg += 930 + QUEEN_PST[sw]; phase += 4; wm += 900; }
                     6 => { mg += KING_MG_PST[sw]; eg += KING_EG_PST[sw]; }
                     7 => { mg -= 100 + PAWN_PST[sb]; eg -= 115 + PAWN_PST[sb]; bp[f] += 1; if r > bmax[f] { bmax[f] = r; } }
                     8 => { mg -= 320 + KNIGHT_PST[sb]; eg -= 310 + KNIGHT_PST[sb]; phase += 1; bm += 320; }
-                    9 => { mg -= 330 + BISHOP_PST[sb]; eg -= 335 + BISHOP_PST[sb]; phase += 1; bb += 1; bm += 330; }
-                    10 => { mg -= 500 + ROOK_PST[sb]; eg -= 525 + ROOK_PST[sb]; phase += 2; bm += 500; }
+                    9 => {
+                        let mob = (self.count_mobility(sq, &[-17, -15, 15, 17]) - 6) * 4;
+                        mg -= 330 + BISHOP_PST[sb] + mob; eg -= 335 + BISHOP_PST[sb] + mob;
+                        phase += 1; bb += 1; bm += 330;
+                    }
+                    10 => {
+                        let mob = (self.count_mobility(sq, &[-16, 16, -1, 1]) - 7) * 3;
+                        mg -= 500 + ROOK_PST[sb] + mob; eg -= 525 + ROOK_PST[sb] + mob;
+                        phase += 2; bm += 500;
+                    }
                     11 => { mg -= 900 + QUEEN_PST[sb]; eg -= 930 + QUEEN_PST[sb]; phase += 4; bm += 900; }
                     12 => { mg -= KING_MG_PST[sb]; eg -= KING_EG_PST[sb]; }
                     _ => {}
