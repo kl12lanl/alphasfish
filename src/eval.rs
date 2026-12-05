@@ -160,10 +160,14 @@ impl Engine {
         if bm == 0 && wm >= 500 { eg += (3 - bkr).abs().max((3 - bkf).abs()) * 25 + (14 - kd) * 12; }
         else if wm == 0 && bm >= 500 { eg -= (3 - wkr).abs().max((3 - wkf).abs()) * 25 + (14 - kd) * 12; }
 
-         let pc = phase.min(24);
+        let pc = phase.min(24);
         let hce = (mg * pc + eg * (24 - pc)) / 24;
         let stm = if self.side == 0 { hce } else { -hce };
-        let nnue = self.evaluate_nnue().clamp(-500, 500);
-        (stm * 13 + nnue * 7) / 20
+
+        if pc <= 6 {
+            stm
+        } else {
+            let nnue = self.evaluate_nnue().clamp(-350, 350);
+            (stm * 4 + nnue) / 5
+        }
     }
-}
