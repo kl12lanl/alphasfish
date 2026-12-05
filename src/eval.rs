@@ -171,3 +171,4 @@ impl Engine {
             (stm * 4 + nnue) / 5
         }
     }
+}
