@@ -1,5 +1,6 @@
-mod eval;
+mod bitboards;
 mod board;
+mod eval;
 mod fen;
 mod makemove;
 mod movegen;
@@ -76,7 +77,7 @@ fn main() {
     for line in stdin.lock().lines().flatten() {
         let line = line.trim();
         if line == "uci" {
-            writeln!(stdout, "id name CustomFishRust Pro NNUE\nid author You\nuciok").unwrap();
+            writeln!(stdout, "id name CustomFishRust Bitboard NNUE\nid author You\nuciok").unwrap();
             stdout.flush().unwrap();
         } else if line == "isready" {
             writeln!(stdout, "readyok").unwrap();
@@ -123,30 +124,58 @@ fn main() {
 
             let mut best_move = legal_root[0];
             let mut reached_depth = 1;
+            let mut last_score = 0;
 
             for d in 1..=MAX_DEPTH {
-                let mut alpha = -100000;
-                let beta = 100000;
-                let mut current_best = legal_root[0];
-                for &m in &legal_root {
-                    let u = engine.make_move(m);
-                    let score = -engine.alphabeta((d as i32) - 1, -beta, -alpha, true);
-                    engine.unmake_move(m, u);
+                let mut delta = 60;
+                let mut alpha = if d >= 4 { (last_score - delta).max(-100000) } else { -100000 };
+                let mut beta = if d >= 4 { (last_score + delta).min(100000) } else { 100000 };
 
-                    if engine.stop_search {
+                loop {
+                    let mut cur_alpha = alpha;
+                    let mut current_best = legal_root[0];
+                    let mut best_idx = 0;
+
+                    for (idx, &m) in legal_root.iter().enumerate() {
+                        let u = engine.make_move(m);
+                        let score = if idx == 0 {
+                            -engine.alphabeta((d as i32) - 1, -beta, -cur_alpha, true)
+                        } else {
+                            let mut sc = -engine.alphabeta((d as i32) - 1, -cur_alpha - 1, -cur_alpha, true);
+                            if sc > cur_alpha && sc < beta && !engine.stop_search {
+                                sc = -engine.alphabeta((d as i32) - 1, -beta, -cur_alpha, true);
+                            }
+                            sc
+                        };
+                        engine.unmake_move(m, u);
+
+                        if engine.stop_search { break; }
+                        if score > cur_alpha {
+                            cur_alpha = score;
+                            current_best = m;
+                            best_idx = idx;
+                        }
+                    }
+
+                    if engine.stop_search { break; }
+
+                    if cur_alpha <= alpha {
+                        alpha = (alpha - delta).max(-100000);
+                        delta *= 2;
+                    } else if cur_alpha >= beta {
+                        beta = (beta + delta).min(100000);
+                        delta *= 2;
+                    } else {
+                        best_move = current_best;
+                        last_score = cur_alpha;
+                        reached_depth = d;
+                        if best_idx > 0 {
+                            legal_root.swap(0, best_idx);
+                        }
                         break;
                     }
-                    if score > alpha {
-                        alpha = score;
-                        current_best = m;
-                    }
                 }
-                if !engine.stop_search {
-                    best_move = current_best;
-                    reached_depth = d;
-                } else {
-                    break;
-                }
+                if engine.stop_search { break; }
             }
 
             let sec = engine.start_time.elapsed().as_secs_f64();
