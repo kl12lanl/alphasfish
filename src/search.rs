@@ -5,12 +5,12 @@ use crate::zobrist::TTEntry;
 impl Engine {
     pub fn quiescence(&mut self, mut alpha: i32, beta: i32) -> i32 {
         self.nodes += 1;
-        if (self.nodes & 4095) == 0 && self.start_time.elapsed().as_millis() >= self.time_limit_ms {
+        if (self.nodes & 1023) == 0 && self.start_time.elapsed().as_millis() >= self.time_limit_ms {
             self.stop_search = true;
-            return self.evaluate_nnue();
+            return self.evaluate_hybrid();
         }
 
-        let stand_pat = self.evaluate_nnue();
+        let stand_pat = self.evaluate_hybrid();
         if stand_pat >= beta {
             return beta;
         }
@@ -67,9 +67,9 @@ impl Engine {
         }
 
         self.nodes += 1;
-        if (self.nodes & 4095) == 0 && self.start_time.elapsed().as_millis() >= self.time_limit_ms {
+        if (self.nodes & 1023) == 0 && self.start_time.elapsed().as_millis() >= self.time_limit_ms {
             self.stop_search = true;
-            return self.evaluate_nnue();
+            return self.evaluate_hybrid();
         }
 
         let tt_idx = (self.hash as usize) & (TT_SIZE - 1);
