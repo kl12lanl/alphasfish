@@ -35,10 +35,15 @@ jobs:
             sed -i 's/DEFAULT_TIME_MS = 1000/DEFAULT_TIME_MS = 100/' c++files/board.hpp 2>/dev/null || true
             g++ -O3 c++files/engine.cpp -o ./engine_cpp
           fi
-
-      - name: Устанавливаем библиотеки Python
-        run: pip install requests chess numpy
-
+       - name: Устанавливаем Stockfish и библиотеки Python
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y stockfish
+          pip install requests chess numpy
+          
+          sudo apt-get update
+          sudo apt-get install -y stockfish
+          pip install requests chess numpy
       - name: Непрерывный марафон (Self-Play + NNUE + автосохранение)
         run: |
           git config user.name "github-actions[bot]"
