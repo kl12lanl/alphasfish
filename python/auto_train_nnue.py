@@ -200,11 +200,10 @@ def train_and_export(X_w, X_b, Y):
         if epoch % 5 == 0 or epoch == 1:
             print(f"    Эпоха {epoch}/{EPOCHS} | Ошибка (Loss): {total_loss / batches:.5f} | Время: {time.time() - t0:.1f}с")
 
-    print(f"\n[4/4] Сохраняю дистиллированные веса в {OUT_NNUE}...")
-    W1_q = np.clip(np.round(W1 * 127.0), -32000, 32000).astype(np.int16)
+  W1_q = np.clip(np.round(W1 * 127.0), -32000, 32000).astype(np.int16)
     B1_q = np.clip(np.round(B1 * 127.0), -32000, 32000).astype(np.int16)
-    W2_q = np.clip(np.round(W2 * 400.0), -32000, 32000).astype(np.int16)
-    B2_q = np.int32(np.round(B2 * 400.0 * 64.0))
+    W2_q = np.clip(np.round(W2 * 1000.0), -32000, 32000).astype(np.int16)
+    B2_q = np.int32(np.round(B2 * 1000.0 * 64.0))
 
     with open(OUT_NNUE, "wb") as f:
         f.write(W1_q.tobytes())
