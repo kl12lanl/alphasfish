@@ -1,5 +1,5 @@
 mod board;
-mod fen
+mod fen;
 mod makemove;
 mod movegen;
 mod nnue;
@@ -157,4 +157,4 @@ fn main() {
             break;
         }
     }
-}
+
