@@ -1,4 +1,5 @@
 mod board;
+mod fen
 mod makemove;
 mod movegen;
 mod nnue;
