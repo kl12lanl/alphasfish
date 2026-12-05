@@ -9,21 +9,18 @@ impl Engine {
             for f in 0..8 {
                 let sq = r16 | f;
                 let p = self.board[sq];
-                if p == 0 {
-                    continue;
-                }
+                if p == 0 { continue; }
                 let sq_i = sq as i32;
 
                 if self.side == 0 {
-                    if p > 6 {
-                        continue;
-                    }
+                    if p > 6 { continue; }
                     if p == 1 {
                         if self.board[sq - 16] == 0 {
                             if r == 1 {
-                                moves.push(Move { from: sq, to: sq - 16, promo: 5, flags: 0, score: 15000 });
-                                if !captures_only {
-                                    moves.push(Move { from: sq, to: sq - 16, promo: 2, flags: 0, score: 14000 });
+                                for &pr in &[5u8, 4, 3, 2] {
+                                    if !captures_only || pr == 5 {
+                                        moves.push(Move { from: sq, to: sq - 16, promo: pr, flags: 0, score: 15000 + pr as i32 });
+                                    }
                                 }
                             } else if !captures_only {
                                 moves.push(Move { from: sq, to: sq - 16, promo: 0, flags: 0, score: self.history[1][sq - 16] });
@@ -39,8 +36,9 @@ impl Engine {
                                 if target >= 7 {
                                     let sc = 10000 + PIECE_VAL[target as usize].abs() * 10 - 100;
                                     if r == 1 {
-                                        moves.push(Move { from: sq, to: to as usize, promo: 5, flags: 0, score: sc + 900 });
-                                        moves.push(Move { from: sq, to: to as usize, promo: 2, flags: 0, score: sc + 800 });
+                                        for &pr in &[5u8, 4, 3, 2] {
+                                            moves.push(Move { from: sq, to: to as usize, promo: pr, flags: 0, score: sc + 800 + pr as i32 });
+                                        }
                                     } else {
                                         moves.push(Move { from: sq, to: to as usize, promo: 0, flags: 0, score: sc });
                                     }
@@ -52,27 +50,24 @@ impl Engine {
                         continue;
                     }
                     if !captures_only && p == 6 && sq == 0x74 {
-                        if (self.castle_rights & WK) != 0 && self.board[0x75] == 0 && self.board[0x76] == 0 {
-                            if !self.is_square_attacked(0x74, 1) && !self.is_square_attacked(0x75, 1) && !self.is_square_attacked(0x76, 1) {
-                                moves.push(Move { from: 0x74, to: 0x76, promo: 0, flags: 1, score: 2000 });
-                            }
+                        if (self.castle_rights & WK) != 0 && self.board[0x75] == 0 && self.board[0x76] == 0
+                            && !self.is_square_attacked(0x74, 1) && !self.is_square_attacked(0x75, 1) && !self.is_square_attacked(0x76, 1) {
+                            moves.push(Move { from: 0x74, to: 0x76, promo: 0, flags: 1, score: 2000 });
                         }
-                        if (self.castle_rights & WQ) != 0 && self.board[0x73] == 0 && self.board[0x72] == 0 && self.board[0x71] == 0 {
-                            if !self.is_square_attacked(0x74, 1) && !self.is_square_attacked(0x73, 1) && !self.is_square_attacked(0x72, 1) {
-                                moves.push(Move { from: 0x74, to: 0x72, promo: 0, flags: 1, score: 2000 });
-                            }
+                        if (self.castle_rights & WQ) != 0 && self.board[0x73] == 0 && self.board[0x72] == 0 && self.board[0x71] == 0
+                            && !self.is_square_attacked(0x74, 1) && !self.is_square_attacked(0x73, 1) && !self.is_square_attacked(0x72, 1) {
+                            moves.push(Move { from: 0x74, to: 0x72, promo: 0, flags: 1, score: 2000 });
                         }
                     }
                 } else {
-                    if p < 7 {
-                        continue;
-                    }
+                    if p < 7 { continue; }
                     if p == 7 {
                         if self.board[sq + 16] == 0 {
                             if r == 6 {
-                                moves.push(Move { from: sq, to: sq + 16, promo: 11, flags: 0, score: 15000 });
-                                if !captures_only {
-                                    moves.push(Move { from: sq, to: sq + 16, promo: 8, flags: 0, score: 14000 });
+                                for &pr in &[11u8, 10, 9, 8] {
+                                    if !captures_only || pr == 11 {
+                                        moves.push(Move { from: sq, to: sq + 16, promo: pr, flags: 0, score: 15000 + pr as i32 });
+                                    }
                                 }
                             } else if !captures_only {
                                 moves.push(Move { from: sq, to: sq + 16, promo: 0, flags: 0, score: self.history[7][sq + 16] });
@@ -88,8 +83,9 @@ impl Engine {
                                 if target >= 1 && target <= 6 {
                                     let sc = 10000 + PIECE_VAL[target as usize].abs() * 10 - 100;
                                     if r == 6 {
-                                        moves.push(Move { from: sq, to: to as usize, promo: 11, flags: 0, score: sc + 900 });
-                                        moves.push(Move { from: sq, to: to as usize, promo: 8, flags: 0, score: sc + 800 });
+                                        for &pr in &[11u8, 10, 9, 8] {
+                                            moves.push(Move { from: sq, to: to as usize, promo: pr, flags: 0, score: sc + 800 + pr as i32 });
+                                        }
                                     } else {
                                         moves.push(Move { from: sq, to: to as usize, promo: 0, flags: 0, score: sc });
                                     }
@@ -101,15 +97,13 @@ impl Engine {
                         continue;
                     }
                     if !captures_only && p == 12 && sq == 0x04 {
-                        if (self.castle_rights & BK) != 0 && self.board[0x05] == 0 && self.board[0x06] == 0 {
-                            if !self.is_square_attacked(0x04, 0) && !self.is_square_attacked(0x05, 0) && !self.is_square_attacked(0x06, 0) {
-                                moves.push(Move { from: 0x04, to: 0x06, promo: 0, flags: 1, score: 2000 });
-                            }
+                        if (self.castle_rights & BK) != 0 && self.board[0x05] == 0 && self.board[0x06] == 0
+                            && !self.is_square_attacked(0x04, 0) && !self.is_square_attacked(0x05, 0) && !self.is_square_attacked(0x06, 0) {
+                            moves.push(Move { from: 0x04, to: 0x06, promo: 0, flags: 1, score: 2000 });
                         }
-                        if (self.castle_rights & BQ) != 0 && self.board[0x03] == 0 && self.board[0x02] == 0 && self.board[0x01] == 0 {
-                            if !self.is_square_attacked(0x04, 0) && !self.is_square_attacked(0x03, 0) && !self.is_square_attacked(0x02, 0) {
-                                moves.push(Move { from: 0x04, to: 0x02, promo: 0, flags: 1, score: 2000 });
-                            }
+                        if (self.castle_rights & BQ) != 0 && self.board[0x03] == 0 && self.board[0x02] == 0 && self.board[0x01] == 0
+                            && !self.is_square_attacked(0x04, 0) && !self.is_square_attacked(0x03, 0) && !self.is_square_attacked(0x02, 0) {
+                            moves.push(Move { from: 0x04, to: 0x02, promo: 0, flags: 1, score: 2000 });
                         }
                     }
                 }
@@ -118,9 +112,7 @@ impl Engine {
                     let dirs = if p == 2 || p == 8 { &KNIGHT_DIRS } else { &KING_DIRS };
                     for &d in dirs {
                         let to = sq_i + d;
-                        if (to & 0x88) != 0 {
-                            continue;
-                        }
+                        if (to & 0x88) != 0 { continue; }
                         let target = self.board[to as usize];
                         if target == 0 {
                             if !captures_only {
@@ -164,10 +156,10 @@ impl Engine {
                                 } else {
                                     if (self.side == 0 && target >= 7) || (self.side == 1 && target <= 6) {
                                         let sc = 10000 + PIECE_VAL[target as usize].abs() * 10 - PIECE_VAL[p as usize].abs();
-moves.push(Move { from: sq, to: to as usize, promo: 0, flags: 0, score: sc });
-}
-break;
-}
+                                        moves.push(Move { from: sq, to: to as usize, promo: 0, flags: 0, score: sc });
+                                    }
+                                    break;
+                                }
 to += d;
 }
 }
@@ -180,11 +172,8 @@ let packed = m.pack();
 if packed == tt_move {
 m.score = 100000;
 } else if m.score < 9000 && self.ply < 64 {
-if packed == self.killers[self.ply][0] {
-m.score = 9000;
-} else if packed == self.killers[self.ply][1] {
-m.score = 8500;
-}
+if packed == self.killers[self.ply][0] { m.score = 9000; }
+else if packed == self.killers[self.ply][1] { m.score = 8500; }
 }
 }
 moves.sort_unstable_by(|a, b| b.score.cmp(&a.score));
