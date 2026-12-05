@@ -163,7 +163,7 @@ impl Engine {
          let pc = phase.min(24);
         let hce = (mg * pc + eg * (24 - pc)) / 24;
         let stm = if self.side == 0 { hce } else { -hce };
-        let nnue = self.evaluate_nnue();
-        (nnue * 17 + stm * 3) / 20
+        let nnue = self.evaluate_nnue().clamp(-500, 500);
+        (stm * 13 + nnue * 7) / 20
     }
 }
