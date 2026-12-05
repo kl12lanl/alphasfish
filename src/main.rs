@@ -1,3 +1,4 @@
+mod eval;
 mod board;
 mod fen;
 mod makemove;
