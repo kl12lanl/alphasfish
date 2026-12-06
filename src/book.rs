@@ -71,10 +71,13 @@ impl OpeningBook {
 fn polyglot_hash(pos: &Position) -> u64 {
     let mut h = 0u64;
     // В Polyglot порядок фигур: BP=0, WP=1, BN=2, WN=3, BB=4, WB=5, BR=6, WR=7, BQ=8, WQ=9, BK=10, WK=11
-    const MAP: [usize; 12] =;
-    for p in 0..12usize {
+   for p in 0..12usize {
         let mut bb = pos.pieces[p];
-        let poly_p = MAP[p];
+        let poly_p = match p {
+            0 => 1, 1 => 3, 2 => 5, 3 => 7, 4 => 9, 5 => 11,
+            6 => 0, 7 => 2, 8 => 4, 9 => 6, 10 => 8, 11 => 10,
+            _ => 0,
+        };
         while !bb.is_empty() {
             let sq = bb.pop_lsb();
             h ^= POLY_RANDOM[poly_p * 64 + sq];
