@@ -1,10 +1,10 @@
 use crate::bb::TABLES;
 use crate::eval::{evaluate, NnueNet};
 use crate::movegen::MoveList;
-use crate::pos::{Move, Position, NONE, WHITE};
+use crate::pos::{Move, Position, NONE};
 use std::time::Instant;
 
-pub const TT_SIZE: usize = 1 << 20; // 1 млн записей (~16 МБ)
+pub const TT_SIZE: usize = 1 << 20;
 
 #[derive(Copy, Clone, Default)]
 pub struct TTEntry {
@@ -12,7 +12,7 @@ pub struct TTEntry {
     pub best_move: Move,
     pub score: i32,
     pub depth: i8,
-    pub flag: u8, // 0=empty, 1=exact, 2=alpha, 3=beta
+    pub flag: u8,
 }
 
 pub struct Searcher<'a> {
@@ -40,6 +40,7 @@ const fn piece_val(p: usize) -> i32 {
         _ => 0,
     }
 }
+
 impl<'a> Searcher<'a> {
     #[inline(always)]
     fn check_limits(&mut self) {
@@ -68,8 +69,8 @@ impl<'a> Searcher<'a> {
 
         for i in 0..list.len {
             let m = list.pick_best(i);
-            let att_val = PIECE_VAL[self.pos.board[m.from()] as usize];
-            let cap_val = PIECE_VAL[self.pos.board[m.to()] as usize];
+            let att_val = piece_val(self.pos.board[m.from()] as usize);
+            let cap_val = piece_val(self.pos.board[m.to()] as usize);
 
             if m.promo() == 0 && stand_pat + cap_val + 180 < alpha { continue; }
             if m.promo() == 0 && att_val > cap_val + 150 && !(TABLES.pawn_att[us][m.to()] & enemy_pawns).is_empty() {
@@ -274,11 +275,11 @@ impl<'a> Searcher<'a> {
                     best_score = cur_a;
                     reached = d;
                     if best_idx > 0 { root_moves.swap(0, best_idx); }
-                    break;
-                }
-            }
-            if self.stop { break; }
-        }
+break;
+}
+}
+if self.stop { break; }
+}
 (best_move, best_score, reached)
 }
 }
