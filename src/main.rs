@@ -6,9 +6,11 @@ mod makemove;
 mod movegen;
 mod nnue;
 mod search;
+mod selfplay;
+mod trainer;
 mod types;
 mod zobrist;
-mod selfplay; 
+
 use board::Engine;
 use std::io::{self, BufRead, Write};
 use std::time::Instant;
@@ -70,6 +72,17 @@ impl Engine {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() > 1 && args[1] == "selfplay" {
+        let games: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(5000);
+        selfplay::run_native_selfplay(games, 2, "self_play_games.pgn");
+        return;
+    }
+    if args.len() > 1 && args[1] == "train" {
+        trainer::run_native_trainer("self_play_games.pgn", "custom_net.nnue");
+        return;
+    }
+
     let mut engine = Engine::new();
     let stdin = io::stdin();
     let mut stdout = io::stdout();
