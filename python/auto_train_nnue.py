@@ -28,6 +28,7 @@ PIECE_TO_IDX = {
     (chess.BISHOP, chess.WHITE): 2, (chess.ROOK, chess.WHITE): 3,
     (chess.QUEEN, chess.WHITE): 4, (chess.KING, chess.WHITE): 5,
     (chess.PAWN, chess.BLACK): 6, (chess.KNIGHT, chess.BLACK): 7,
+}
    GM_PLAYERS = ["DrNykterstein", "Hikaru", "Firouzja2003", "DanielNaroditsky", "FairChess_on_YouTube"]
 
 def collect_fens():
