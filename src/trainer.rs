@@ -45,17 +45,6 @@ fn collect_positions(pgn_path: &str, max_pos: usize) -> Vec<(Vec<String>, Vec<us
     let mut game_moves: Vec<String> = Vec::new();
     let mut seed: u64 = 0x123456789ABCDEF;
 
-    let mut parse_line = |line: &str, out: &mut Vec<(Vec<String>, Vec<usize>, Vec<usize>)>| {
-        for tok in line.split_whitespace() {
-            if tok.ends_with('.') || tok == "1-0" || tok == "0-1" || tok == "1/2-1/2" || tok == "*" {
-                continue;
-            }
-            if tok.len() >= 4 {
-                game_moves.push(tok.to_string());
-            }
-        }
-    };
-
     for line in reader.lines().flatten() {
         let trimmed = line.trim();
         if trimmed.starts_with('[') {
@@ -82,24 +71,26 @@ fn collect_positions(pgn_path: &str, max_pos: usize) -> Vec<(Vec<String>, Vec<us
                     if !applied { break; }
                     seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
                     if ply >= 6 && !engine.in_check(engine.side) && (seed % 100) < 60 {
-                       if ply >= 6 && !engine.in_check(engine.side) && (seed % 100) < 60 {
-    let (us, them) = extract_features(&engine);
-    out.push((hist.clone(), us, them));
-    if out.len() >= max_pos { return; }
-
+                        let (us, them) = extract_features(&engine);
+                        positions.push((hist.clone(), us, them));
+                        if positions.len() >= max_pos { return positions; }
                     }
                 }
                 game_moves.clear();
             }
         } else if !trimmed.is_empty() {
-            parse_line(trimmed, &mut positions);
-            if positions.len() >= max_pos { break; }
+            for tok in trimmed.split_whitespace() {
+                if tok.ends_with('.') || tok == "1-0" || tok == "0-1" || tok == "1/2-1/2" || tok == "*" {
+                    continue;
+                }
+                if tok.len() >= 4 {
+                    game_moves.push(tok.to_string());
+                }
+            }
         }
     }
     positions
 }
-
-fn label_with_stockfish(
     chunk: Vec<(Vec<String>, Vec<usize>, Vec<usize>)>,
     sf_path: &str,
 ) -> Vec<Sample> {
