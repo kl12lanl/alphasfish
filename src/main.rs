@@ -14,11 +14,11 @@ use std::io::{self, BufRead, Write};
 use std::time::Instant;
 
 fn parse_time(line: &str, side: usize) -> (u128, u64) {
-    let mut wtime = None;
-    let mut btime = None;
+   let mut wtime: Option<u128> = None;
+    let mut btime: Option<u128> = None;
     let mut winc = 0u128;
     let mut binc = 0u128;
-    let mut movetime = None;
+    let mut movetime: Option<u128> = None;
     let mut nodes = 0u64;
 
     let p: Vec<&str> = line.split_whitespace().collect();
