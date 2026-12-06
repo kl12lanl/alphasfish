@@ -1,9 +1,9 @@
-name: Nightly NNUE Marathon (Native Rust Self-Play)
+name: Nightly NNUE Marathon (Pure Rust)
 
 on:
   workflow_dispatch:
   schedule:
-    - cron: '0 21 * * *' # Страховочный запуск раз в сутки
+    - cron: '0 21 * * *'
 
 concurrency:
   group: nnue-training
@@ -29,13 +29,12 @@ jobs:
           cargo build --release
           cp target/release/custom_fish_rust ./engine_rust
 
-      - name: Устанавливаем Stockfish и библиотеки Python
+      - name: Устанавливаем Stockfish
         run: |
           sudo apt-get update
           sudo apt-get install -y stockfish
-          pip install requests chess numpy
 
-      - name: Непрерывный марафон (Native Rust Self-Play + NNUE)
+      - name: Непрерывный марафон (Native Rust Self-Play + Trainer)
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "bot@example.com"
@@ -46,16 +45,16 @@ jobs:
 
           while [ $(( $(date +%s) - START_TIME )) -lt $MAX_SECONDS ]; do
             echo "===================================================="
-            echo "=== МАРАФОН: ПОКОЛЕНИЕ #$GEN (+5000 партий Rust) ==="
+            echo "=== МАРАФОН: ПОКОЛЕНИЕ #$GEN (+1500 партий Rust) ==="
             echo "===================================================="
 
-            ./engine_rust selfplay 5000
+            ./engine_rust selfplay 1500
             tail -n 300000 self_play_games.pgn > tmp.pgn && mv tmp.pgn self_play_games.pgn
 
             ./engine_rust train
 
             git add custom_net.nnue self_play_games.pgn
-            git commit -m "Марафон: поколение #$GEN (+5000 партий Rust)" || echo "Нет новых изменений"
+            git commit -m "Марафон: поколение #$GEN (+1500 партий Rust)" || echo "Нет новых изменений"
             git fetch origin main
             git merge -s recursive -X ours origin/main -m "Слияние с main" || true
             git push
