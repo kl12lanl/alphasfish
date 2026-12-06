@@ -1,7 +1,7 @@
 use crate::bb::see_ge;
 use crate::eval::{evaluate, NnueNet};
 use crate::movegen::MoveList;
-use crate::pos::{Move, Position, NONE, WHITE};
+use crate::pos::{Move, Position, NONE};
 use std::time::Instant;
 
 pub const TT_SIZE: usize = 1 << 20;
@@ -147,12 +147,10 @@ impl<'a> Searcher<'a> {
             let to_r = m.to() / 8;
 
             if can_futility && legal > 0 && !is_cap && m.promo() == 0 { continue; }
-            if !in_chk && ply > 0 && depth <= 4 && legal > 0 && m.promo() == 0 {
-                let margin = if is_cap { -90 * depth } else { -50 * depth * depth };
-                if !see_ge(self.pos, m, margin) { continue; }
+            if !in_chk && ply > 0 && depth <= 3 && legal > 0 && is_cap && m.promo() == 0 {
+                if !see_ge(self.pos, m, -90 * depth) { continue; }
             }
 
-            // Продление на 1 полуход для опасных проходных пешек на 7-й / 2-й горизонтали
             let ext = if (moved_p == 0 && to_r == 6) || (moved_p == 6 && to_r == 1) { 1 } else { 0 };
             let next_depth = depth - 1 + ext;
 
@@ -260,15 +258,16 @@ impl<'a> Searcher<'a> {
                     if sc > cur_a {
                         cur_a = sc;
                         cur_best = m;
-best_idx = idx;
-}
-}
-if self.stop { break; }
-if cur_a <= alpha {
-alpha = (alpha - delta).max(-100000);
-delta *= 2;
-} else if cur_a >= beta {
-beta = (beta + delta).min(100000);
+                        best_idx = idx;
+                    }
+                }
+
+                if self.stop { break; }
+                if cur_a <= alpha {
+                    alpha = (alpha - delta).max(-100000);
+                    delta *= 2;
+                } else if cur_a >= beta {
+                    beta = (beta + delta).min(100000);
 delta *= 2;
 } else {
 best_move = cur_best;
