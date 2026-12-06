@@ -1,4 +1,4 @@
-name: Nightly NNUE Marathon (Pure Rust)
+name: Nightly NNUE Marathon (64-bit Binary + Adam)
 
 on:
   workflow_dispatch:
@@ -24,17 +24,12 @@ jobs:
       - name: Устанавливаем Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Компилируем движок Rust
+      - name: Компилируем движок Rust v2.0 (64-bit Bitboards)
         run: |
           cargo build --release
           cp target/release/custom_fish_rust ./engine_rust
 
-      - name: Устанавливаем Stockfish
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y stockfish
-
-      - name: Непрерывный марафон (Native Rust Self-Play + Trainer)
+      - name: Непрерывный марафон (64-bit Binary Self-Play + Adam Trainer)
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "bot@example.com"
@@ -43,24 +38,22 @@ jobs:
           MAX_SECONDS=$((5 * 3600))
           GEN=1
 
-            while [ $(( $(date +%s) - START_TIME )) -lt $MAX_SECONDS ]; do
+          while [ $(( $(date +%s) - START_TIME )) -lt $MAX_SECONDS ]; do
             echo "===================================================="
-            echo "=== МАРАФОН: ПОКОЛЕНИЕ #$GEN (+10000 бинарных партий) ==="
+            echo "=== МАРАФОН v2.0: ПОКОЛЕНИЕ #$GEN (+10000 партий) ==="
             echo "===================================================="
 
             ./engine_rust selfplay 10000
             ./engine_rust train
 
             git add custom_net.nnue
-            git commit -m "Марафон Adam: поколение #$GEN (+10000 партий)" || echo "Нет новых изменений"
+            git commit -m "Марафон Adam v2.0: поколение #$GEN (+10000 партий)" || echo "Нет новых изменений"
             git fetch origin main
             git merge -s recursive -X ours origin/main -m "Слияние с main" || true
             git push
 
             GEN=$((GEN + 1))
           done
-
-            
 
       - name: Передаем эстафету следующему 5-часовому циклу
         if: always()
