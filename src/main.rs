@@ -1,7 +1,3 @@
-### Шаг 2: Создай новый `src/main.rs` (Чистый UCI + нативный `selfplay` и `train` на 64-битных битбордах)
-Замени содержимое **`src/main.rs`** целиком на этот код:
-
-```rust
 mod bb;
 mod eval;
 mod movegen;
