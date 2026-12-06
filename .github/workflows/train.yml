@@ -43,24 +43,24 @@ jobs:
           MAX_SECONDS=$((5 * 3600))
           GEN=1
 
-          while [ $(( $(date +%s) - START_TIME )) -lt $MAX_SECONDS ]; do
+            while [ $(( $(date +%s) - START_TIME )) -lt $MAX_SECONDS ]; do
             echo "===================================================="
-            echo "=== МАРАФОН: ПОКОЛЕНИЕ #$GEN (+1500 партий Rust) ==="
+            echo "=== МАРАФОН: ПОКОЛЕНИЕ #$GEN (+10000 бинарных партий) ==="
             echo "===================================================="
 
-            ./engine_rust selfplay 1500
-            tail -n 300000 self_play_games.pgn > tmp.pgn && mv tmp.pgn self_play_games.pgn
-
+            ./engine_rust selfplay 10000
             ./engine_rust train
 
-            git add custom_net.nnue self_play_games.pgn
-            git commit -m "Марафон: поколение #$GEN (+1500 партий Rust)" || echo "Нет новых изменений"
+            git add custom_net.nnue
+            git commit -m "Марафон Adam: поколение #$GEN (+10000 партий)" || echo "Нет новых изменений"
             git fetch origin main
             git merge -s recursive -X ours origin/main -m "Слияние с main" || true
             git push
 
             GEN=$((GEN + 1))
           done
+
+            
 
       - name: Передаем эстафету следующему 5-часовому циклу
         if: always()
