@@ -28,8 +28,18 @@ pub struct Searcher<'a> {
     pub stop: bool,
 }
 
-const PIECE_VAL: [i32; 13] =;
-
+#[inline(always)]
+const fn piece_val(p: usize) -> i32 {
+    match p {
+        0 | 6 => 100,
+        1 | 7 => 320,
+        2 | 8 => 330,
+        3 | 9 => 500,
+        4 | 10 => 900,
+        5 | 11 => 10000,
+        _ => 0,
+    }
+}
 impl<'a> Searcher<'a> {
     #[inline(always)]
     fn check_limits(&mut self) {
