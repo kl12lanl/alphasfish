@@ -20,9 +20,9 @@ jobs:
           sudo apt-get install -y stockfish wget unzip
           pip install chess requests
           wget -q -O book.zip "https://github.com" || true
-          unzip -q book.zip -d book_tmp && mv book_tmp/*.bin ./book.bin || true
+          unzip -q -o book.zip && mv *.bin ./book.bin 2>/dev/null || true
           mkdir -p syzygy
-          wget -q -r -np -nH --cut-dirs=2 -R "index.html*" -P syzygy/ "https://lichess.ovh" || true
+          wget -q -r -np -nH --cut-dirs=3 -R "index.html*" -P syzygy/ "https://lichess.ovh" || true
 
       - name: Компилируем AlphaFish v2.0 (64-bit Bitboards)
         run: |
