@@ -1,6 +1,7 @@
-use crate::board::Engine;
-use crate::types::*;
-use crate::zobrist::TTEntry;
+use crate::eval::NnueNet;
+use crate::movegen::MoveList;
+use crate::pos::{Move, Position};
+use crate::search::{Searcher, TTEntry, TT_SIZE};
 use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,27 +21,23 @@ impl Rng {
 }
 
 #[inline(always)]
-fn pack_position(engine: &Engine, score_stm: i32, out: &mut Vec<u8>) {
+fn pack_position(pos: &Position, score_stm: i32, out: &mut Vec<u8>) {
     let mut fw = [0u16; 32];
     let mut fb = [0u16; 32];
     let mut cnt = 0usize;
 
-    for r in 0..8 {
-        let r16 = r << 4;
-        let r8 = r << 3;
-        for f in 0..8 {
-            let p = engine.board[r16 | f];
-            if p == 0 || cnt >= 32 { continue; }
-            let sq = (r8 | f) as u16;
-            let idx = (p - 1) as u16;
-            let opp = if idx < 6 { idx + 6 } else { idx - 6 };
-            fw[cnt] = idx * 64 + sq;
-            fb[cnt] = opp * 64 + (sq ^ 56);
+    for p in 0..12usize {
+        let mut bb = pos.pieces[p];
+        let opp = if p < 6 { p + 6 } else { p - 6 };
+        while !bb.is_empty() && cnt < 32 {
+            let sq = bb.pop_lsb() as u16;
+            fw[cnt] = (p as u16) * 64 + (sq ^ 56);
+            fb[cnt] = (opp as u16) * 64 + sq;
             cnt += 1;
         }
     }
 
-    let (us, them) = if engine.side == 0 { (&fw, &fb) } else { (&fb, &fw) };
+    let (us, them) = if pos.side == 0 { (&fw, &fb) } else { (&fb, &fw) };
     out.push(cnt as u8);
     out.extend_from_slice(&(score_stm.clamp(-3000, 3000) as i16).to_le_bytes());
     for i in 0..cnt {
@@ -49,87 +46,56 @@ fn pack_position(engine: &Engine, score_stm: i32, out: &mut Vec<u8>) {
     }
 }
 
-fn play_binary_game(engine: &mut Engine, rng: &mut Rng, max_nodes: u64, buf: &mut Vec<u8>) -> usize {
-    engine.init_board();
-    engine.tt.fill(TTEntry::empty());
-    engine.killers = [[0; 2]; 64];
-    engine.history = [[0; 128]; 13];
+fn play_binary_game(net: &NnueNet, tt: &mut Vec<TTEntry>, rng: &mut Rng, max_nodes: u64, buf: &mut Vec<u8>) -> usize {
+    let mut pos = Position::startpos();
+    tt.fill(TTEntry::default());
+    let empty_hist = [[0i32; 64]; 12];
+    let mut list = MoveList::new();
+    let mut legal = [Move::NULL; 256];
 
-    let mut pseudo = Vec::with_capacity(64);
-    let mut legal = Vec::with_capacity(64);
-
-    // 6 случайных полуходов для максимального разнообразия дебютов
     for _ in 0..6 {
-        engine.generate_moves(&mut pseudo, false, 0);
-        legal.clear();
-        for &m in &pseudo {
-            let u = engine.make_move(m);
-            if !engine.in_check(engine.side ^ 1) { legal.push(m); }
-            engine.unmake_move(m, u);
+        pos.generate_moves(&mut list, false, Move::NULL, Move::NULL, Move::NULL, &empty_hist);
+        let mut l_cnt = 0;
+        for i in 0..list.len {
+            let m = list.list[i].mv;
+            let u = pos.make_move(m);
+            if !pos.in_check(pos.side ^ 1) {
+                legal[l_cnt] = m;
+                l_cnt += 1;
+            }
+            pos.unmake_move(m, u);
         }
-        if legal.is_empty() { return 0; }
-        let chosen = legal[(rng.next() as usize) % legal.len()];
-        engine.make_move(chosen);
-        engine.acc_stack[0] = engine.acc_stack[engine.ply];
-        engine.ply = 0;
+        if l_cnt == 0 { return 0; }
+        pos.make_move(legal[(rng.next() as usize) % l_cnt]);
     }
 
-    let mut samples_added = 0;
+    let mut samples = 0;
     for ply in 0..160 {
-        if engine.is_repetition() { break; }
+        if pos.is_repetition() { break; }
 
-        engine.generate_moves(&mut pseudo, false, 0);
-        legal.clear();
-        for &m in &pseudo {
-            let u = engine.make_move(m);
-            if !engine.in_check(engine.side ^ 1) { legal.push(m); }
-            engine.unmake_move(m, u);
+        let mut searcher = Searcher {
+            pos: &mut pos,
+            net,
+            tt,
+            killers: [[Move::NULL; 2]; 64],
+            history: [[0; 64]; 12],
+            nodes: 0,
+            max_nodes,
+            start_time: Instant::now(),
+            time_limit_ms: 200,
+            stop: false,
+        };
+
+        let (best_mv, score, _) = searcher.search_root(6);
+        if best_mv == Move::NULL { break; }
+
+        if ply >= 2 && !pos.in_check(pos.side) && score.abs() < 2500 {
+            pack_position(&pos, score, buf);
+            samples += 1;
         }
-        if legal.is_empty() { break; }
-
-        engine.nodes = 0;
-        engine.stop_search = false;
-        engine.start_time = Instant::now();
-        engine.time_limit_ms = 200;
-
-        let mut best_move = legal[0];
-        let mut best_score = 0;
-
-        for d in 1..=5 {
-            let mut alpha = -100000;
-            let beta = 100000;
-            let mut cur_best = legal[0];
-            for &m in &legal {
-                let u = engine.make_move(m);
-                let sc = -engine.alphabeta(d - 1, -beta, -alpha, true);
-                engine.unmake_move(m, u);
-                if engine.nodes >= max_nodes || engine.stop_search {
-                    engine.stop_search = true;
-                    break;
-                }
-                if sc > alpha {
-                    alpha = sc;
-                    cur_best = m;
-                }
-            }
-            if !engine.stop_search {
-                best_move = cur_best;
-                best_score = alpha;
-            }
-            if engine.nodes >= max_nodes || engine.stop_search { break; }
-        }
-
-        // Сохраняем тихие позиции с оценкой глубокого поиска напрямую в бинарный буфер
-        if ply >= 2 && !engine.in_check(engine.side) && best_score.abs() < 2500 {
-            pack_position(engine, best_score, buf);
-            samples_added += 1;
-        }
-
-        engine.make_move(best_move);
-        engine.acc_stack[0] = engine.acc_stack[engine.ply];
-        engine.ply = 0;
+        pos.make_move(best_mv);
     }
-    samples_added
+    samples
 }
 
 pub fn run_native_selfplay(total_games: usize, threads: usize, out_bin: &str) {
@@ -138,28 +104,22 @@ pub fn run_native_selfplay(total_games: usize, threads: usize, out_bin: &str) {
     let counter = Arc::new(AtomicUsize::new(0));
     let mut handles = Vec::new();
 
-    println!(
-        "[Binary Self-Play] Генерирую {} партий в {} потоках напрямую в '{}'...",
-        total_games, threads, out_bin
-    );
+    println!("[64-bit Binary Self-Play] Генерирую {} партий в {} потоках...", total_games, threads);
 
     for tid in 0..threads {
         let cnt = Arc::clone(&counter);
         handles.push(thread::spawn(move || {
-            let mut engine = Engine::new();
+            let net = NnueNet::load("custom_net.nnue");
+            let mut tt = vec![TTEntry::default(); TT_SIZE];
             let mut rng = Rng(0x9E3779B97F4A7C15u64 ^ ((tid as u64 + 1) * 7919));
             let mut local_buf = Vec::with_capacity(per_thread * 2500);
             let mut total_pos = 0;
 
             for _ in 0..per_thread {
-                total_pos += play_binary_game(&mut engine, &mut rng, 1500, &mut local_buf);
+                total_pos += play_binary_game(&net, &mut tt, &mut rng, 1500, &mut local_buf);
                 let done = cnt.fetch_add(1, Ordering::Relaxed) + 1;
                 if done % 2500 == 0 {
-                    let sec = t0.elapsed().as_secs_f64();
-                    println!(
-                        "  [Прогресс] Партий: {}/{} | Скорость: {:.1} партий/сек",
-                        done, total_games, done as f64 / sec
-                    );
+                    println!("  [Прогресс] Партий: {}/{} | Скорость: {:.1} партий/сек", done, total_games, done as f64 / t0.elapsed().as_secs_f64());
                 }
             }
             (local_buf, total_pos)
@@ -169,7 +129,6 @@ pub fn run_native_selfplay(total_games: usize, threads: usize, out_bin: &str) {
     let file = OpenOptions::new().create(true).truncate(true).write(true).open(out_bin).unwrap();
     let mut writer = BufWriter::new(file);
     let mut all_pos = 0;
-
     for h in handles {
         let (buf, pos) = h.join().unwrap();
         writer.write_all(&buf).unwrap();
