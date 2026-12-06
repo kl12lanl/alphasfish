@@ -1,4 +1,5 @@
 mod bb;
+mod book;
 mod eval;
 mod movegen;
 mod pos;
@@ -6,6 +7,7 @@ mod search;
 mod selfplay;
 mod trainer;
 
+use book::OpeningBook;
 use eval::NnueNet;
 use movegen::MoveList;
 use pos::{Move, Position};
@@ -14,7 +16,7 @@ use std::io::{self, BufRead, Write};
 use std::time::Instant;
 
 fn parse_time(line: &str, side: usize) -> (u128, u64) {
-   let mut wtime: Option<u128> = None;
+    let mut wtime: Option<u128> = None;
     let mut btime: Option<u128> = None;
     let mut winc = 0u128;
     let mut binc = 0u128;
@@ -60,6 +62,7 @@ fn main() {
 
     let mut pos = Position::startpos();
     let net = NnueNet::load("custom_net.nnue");
+    let book = OpeningBook::load("book.bin");
     let mut tt = vec![TTEntry::default(); TT_SIZE];
     let stdin = io::stdin();
     let mut stdout = io::stdout();
@@ -101,6 +104,12 @@ fn main() {
                 }
             }
         } else if line.starts_with("go") {
+            if let Some(book_mv) = book.probe(&pos) {
+                writeln!(stdout, "info string book move\nbestmove {}", book_mv).unwrap();
+                stdout.flush().unwrap();
+                continue;
+            }
+
             let (limit_ms, max_nodes) = parse_time(line, pos.side);
             let mut searcher = Searcher {
                 pos: &mut pos,
