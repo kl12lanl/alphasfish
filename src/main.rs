@@ -71,7 +71,8 @@ impl Engine {
     }
 }
 
- let args: Vec<String> = std::env::args().collect();
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
     if args.len() > 1 && args[1] == "selfplay" {
         let games: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(10000);
         selfplay::run_native_selfplay(games, 2, "train_data.bin");
@@ -195,8 +196,8 @@ impl Engine {
             writeln!(stdout, "info depth {} nodes {} nps {}", reached_depth, engine.nodes, nps).unwrap();
             writeln!(stdout, "bestmove {}", best_move.to_uci()).unwrap();
             stdout.flush().unwrap();
-   } else if line == "quit" {
+        } else if line == "quit" {
             break;
         }
     }
-
+}
