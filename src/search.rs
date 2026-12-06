@@ -1,7 +1,7 @@
-use crate::bb::TABLES;
+use crate::bb::see_ge;
 use crate::eval::{evaluate, NnueNet};
 use crate::movegen::MoveList;
-use crate::pos::{Move, Position, NONE};
+use crate::pos::{Move, Position, NONE, WHITE};
 use std::time::Instant;
 
 pub const TT_SIZE: usize = 1 << 20;
@@ -31,13 +31,8 @@ pub struct Searcher<'a> {
 #[inline(always)]
 const fn piece_val(p: usize) -> i32 {
     match p {
-        0 | 6 => 100,
-        1 | 7 => 320,
-        2 | 8 => 330,
-        3 | 9 => 500,
-        4 | 10 => 900,
-        5 | 11 => 10000,
-        _ => 0,
+        0 | 6 => 100, 1 | 7 => 320, 2 | 8 => 330,
+        3 | 9 => 500, 4 | 10 => 900, 5 | 11 => 10000, _ => 0,
     }
 }
 
@@ -63,19 +58,14 @@ impl<'a> Searcher<'a> {
 
         let mut list = MoveList::new();
         self.pos.generate_moves(&mut list, true, Move::NULL, Move::NULL, Move::NULL, &self.history);
-
         let us = self.pos.side;
-        let enemy_pawns = self.pos.pieces[(us ^ 1) * 6];
 
         for i in 0..list.len {
             let m = list.pick_best(i);
-            let att_val = piece_val(self.pos.board[m.from()] as usize);
             let cap_val = piece_val(self.pos.board[m.to()] as usize);
 
             if m.promo() == 0 && stand_pat + cap_val + 180 < alpha { continue; }
-            if m.promo() == 0 && att_val > cap_val + 150 && !(TABLES.pawn_att[us][m.to()] & enemy_pawns).is_empty() {
-                continue;
-            }
+            if m.promo() == 0 && !see_ge(self.pos, m, 0) { continue; }
 
             let u = self.pos.make_move(m);
             if self.pos.in_check(us) {
@@ -154,8 +144,17 @@ impl<'a> Searcher<'a> {
             let m = list.pick_best(i);
             let is_cap = self.pos.board[m.to()] != NONE || m.flag() == 2;
             let moved_p = self.pos.board[m.from()] as usize;
+            let to_r = m.to() / 8;
 
             if can_futility && legal > 0 && !is_cap && m.promo() == 0 { continue; }
+            if !in_chk && ply > 0 && depth <= 4 && legal > 0 && m.promo() == 0 {
+                let margin = if is_cap { -90 * depth } else { -50 * depth * depth };
+                if !see_ge(self.pos, m, margin) { continue; }
+            }
+
+            // Продление на 1 полуход для опасных проходных пешек на 7-й / 2-й горизонтали
+            let ext = if (moved_p == 0 && to_r == 6) || (moved_p == 6 && to_r == 1) { 1 } else { 0 };
+            let next_depth = depth - 1 + ext;
 
             let u = self.pos.make_move(m);
             if self.pos.in_check(us) {
@@ -165,18 +164,18 @@ impl<'a> Searcher<'a> {
             legal += 1;
 
             let mut sc;
-            if legal >= 4 && depth >= 3 && !in_chk && !is_cap && m.promo() == 0 {
+            if legal >= 4 && depth >= 3 && !in_chk && !is_cap && m.promo() == 0 && ext == 0 {
                 let r = if legal >= 10 && depth >= 4 { 3 } else { 2 };
                 sc = -self.alphabeta(depth - r, -alpha - 1, -alpha, ply + 1, true);
                 if sc > alpha && !self.stop {
-                    sc = -self.alphabeta(depth - 1, -beta, -alpha, ply + 1, true);
+                    sc = -self.alphabeta(next_depth, -beta, -alpha, ply + 1, true);
                 }
             } else if legal == 1 {
-                sc = -self.alphabeta(depth - 1, -beta, -alpha, ply + 1, true);
+                sc = -self.alphabeta(next_depth, -beta, -alpha, ply + 1, true);
             } else {
-                sc = -self.alphabeta(depth - 1, -alpha - 1, -alpha, ply + 1, true);
+                sc = -self.alphabeta(next_depth, -alpha - 1, -alpha, ply + 1, true);
                 if sc > alpha && sc < beta && !self.stop {
-                    sc = -self.alphabeta(depth - 1, -beta, -alpha, ply + 1, true);
+                    sc = -self.alphabeta(next_depth, -beta, -alpha, ply + 1, true);
                 }
             }
 
@@ -192,7 +191,9 @@ impl<'a> Searcher<'a> {
                         if !is_cap && ply < 64 {
                             self.killers[ply][1] = self.killers[ply][0];
                             self.killers[ply][0] = m;
-                            self.history[moved_p][m.to()] += depth * depth;
+                            let bonus = depth * depth * 16;
+                            let h = &mut self.history[moved_p][m.to()];
+                            *h += bonus - (*h * bonus.abs()) / 16384;
                         }
                         break;
                     }
@@ -232,7 +233,7 @@ impl<'a> Searcher<'a> {
         let mut reached = 1;
 
         for d in 1..=max_depth {
-            let mut delta = 60;
+            let mut delta = 55;
             let mut alpha = if d >= 4 { (best_score - delta).max(-100000) } else { -100000 };
             let mut beta = if d >= 4 { (best_score + delta).min(100000) } else { 100000 };
 
@@ -259,22 +260,21 @@ impl<'a> Searcher<'a> {
                     if sc > cur_a {
                         cur_a = sc;
                         cur_best = m;
-                        best_idx = idx;
-                    }
-                }
-
-                if self.stop { break; }
-                if cur_a <= alpha {
-                    alpha = (alpha - delta).max(-100000);
-                    delta *= 2;
-                } else if cur_a >= beta {
-                    beta = (beta + delta).min(100000);
-                    delta *= 2;
-                } else {
-                    best_move = cur_best;
-                    best_score = cur_a;
-                    reached = d;
-                    if best_idx > 0 { root_moves.swap(0, best_idx); }
+best_idx = idx;
+}
+}
+if self.stop { break; }
+if cur_a <= alpha {
+alpha = (alpha - delta).max(-100000);
+delta *= 2;
+} else if cur_a >= beta {
+beta = (beta + delta).min(100000);
+delta *= 2;
+} else {
+best_move = cur_best;
+best_score = cur_a;
+reached = d;
+if best_idx > 0 { root_moves.swap(0, best_idx); }
 break;
 }
 }
