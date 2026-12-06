@@ -19,7 +19,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y stockfish git
           pip install chess requests
-          git clone --depth 1 https://github.com syzygy_repo
+                   REPO_URL="https://github.com""/niklasf/syzygy-tables.git"
+          git clone --depth 1 "$REPO_URL" syzygy_repo
+          mkdir -p syzygy && cp syzygy_repo/3-4-5/* syzygy/ && rm -rf syzygy_repo
+
           mkdir -p syzygy
           cp syzygy_repo/3-4-5/*.rtbw syzygy_repo/3-4-5/*.rtbz syzygy/
           rm -rf syzygy_repo
