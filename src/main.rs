@@ -8,7 +8,7 @@ mod nnue;
 mod search;
 mod types;
 mod zobrist;
-
+mod selfplay; 
 use board::Engine;
 use std::io::{self, BufRead, Write};
 use std::time::Instant;
