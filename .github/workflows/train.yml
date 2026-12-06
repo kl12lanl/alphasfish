@@ -1,9 +1,9 @@
-name: Nightly NNUE Marathon (Rust + C++ Self-Play)
+name: Nightly NNUE Marathon (Native Rust Self-Play)
 
 on:
   workflow_dispatch:
   schedule:
-    - cron: '0 21 * * *' # Страховочный запуск раз в сутки, если эстафета вдруг прервалась
+    - cron: '0 21 * * *' # Страховочный запуск раз в сутки
 
 concurrency:
   group: nnue-training
@@ -11,12 +11,12 @@ concurrency:
 
 permissions:
   contents: write
-  actions: write # Разрешаем воркфлоу запускать следующий цикл самого себя
+  actions: write
 
 jobs:
   train:
     runs-on: ubuntu-latest
-    timeout-minutes: 340 # 5 часов 40 минут на одну смену
+    timeout-minutes: 340
     steps:
       - name: Скачиваем код репозитория
         uses: actions/checkout@v4
@@ -24,17 +24,10 @@ jobs:
       - name: Устанавливаем Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Компилируем оба движка (Rust + C++) на 100 мс/ход
+      - name: Компилируем движок Rust
         run: |
-          if [ -f "Cargo.toml" ]; then
-            sed -i 's/DEFAULT_TIME_MS: u128 = 1000/DEFAULT_TIME_MS: u128 = 100/' src/types.rs
-            cargo build --release
-            cp target/release/custom_fish_rust ./engine_rust
-          fi
-          if [ -f "c++files/engine.cpp" ]; then
-            sed -i 's/DEFAULT_TIME_MS = 1000/DEFAULT_TIME_MS = 100/' c++files/board.hpp 2>/dev/null || true
-            g++ -O3 c++files/engine.cpp -o ./engine_cpp
-          fi
+          cargo build --release
+          cp target/release/custom_fish_rust ./engine_rust
 
       - name: Устанавливаем Stockfish и библиотеки Python
         run: |
@@ -42,25 +35,27 @@ jobs:
           sudo apt-get install -y stockfish
           pip install requests chess numpy
 
-      - name: Непрерывный марафон (Self-Play + NNUE + автосохранение)
+      - name: Непрерывный марафон (Native Rust Self-Play + NNUE)
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "bot@example.com"
 
           START_TIME=$(date +%s)
-          MAX_SECONDS=$((5 * 3600)) # 5 часов непрерывной тренировки
+          MAX_SECONDS=$((5 * 3600))
           GEN=1
 
           while [ $(( $(date +%s) - START_TIME )) -lt $MAX_SECONDS ]; do
             echo "===================================================="
-            echo "=== МАРАФОН: ПОКОЛЕНИЕ #$GEN ==="
+            echo "=== МАРАФОН: ПОКОЛЕНИЕ #$GEN (+5000 партий Rust) ==="
             echo "===================================================="
 
-            python -u python/self_play.py
+            ./engine_rust selfplay 5000
+            tail -n 300000 self_play_games.pgn > tmp.pgn && mv tmp.pgn self_play_games.pgn
+
             python -u python/auto_train_nnue.py
 
             git add custom_net.nnue self_play_games.pgn
-            git commit -m "Марафон: поколение #$GEN (+400 партий Rust+C++)" || echo "Нет новых изменений"
+            git commit -m "Марафон: поколение #$GEN (+5000 партий Rust)" || echo "Нет новых изменений"
             git fetch origin main
             git merge -s recursive -X ours origin/main -m "Слияние с main" || true
             git push
