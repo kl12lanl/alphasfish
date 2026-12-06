@@ -71,15 +71,14 @@ impl Engine {
     }
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
+ let args: Vec<String> = std::env::args().collect();
     if args.len() > 1 && args[1] == "selfplay" {
-        let games: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(5000);
-        selfplay::run_native_selfplay(games, 2, "self_play_games.pgn");
+        let games: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(10000);
+        selfplay::run_native_selfplay(games, 2, "train_data.bin");
         return;
     }
     if args.len() > 1 && args[1] == "train" {
-        trainer::run_native_trainer("self_play_games.pgn", "custom_net.nnue");
+        trainer::run_native_trainer("train_data.bin", "custom_net.nnue");
         return;
     }
 
