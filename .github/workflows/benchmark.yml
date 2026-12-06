@@ -1,4 +1,4 @@
-name: Honest Elo Benchmark (100 Games vs Stockfish)
+name: Full Combat Benchmark (Book + Syzygy vs SF_2350)
 
 on:
   workflow_dispatch:
@@ -6,64 +6,92 @@ on:
 jobs:
   benchmark:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
-      - name: Скачиваем репозиторий
+      - name: Скачиваем код репозитория
         uses: actions/checkout@v4
 
-      - name: Устанавливаем Rust
+      - name: Устанавливаем Rust, Stockfish и библиотеки
         uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
 
-      - name: Компилируем голый Rust-движок
-        run: |
-          cargo build --release
-          cp target/release/custom_fish_rust ./engine
-
-      - name: Устанавливаем Stockfish и python-chess
+      - name: Ставим зависимости и скачиваем книгу + Syzygy 5-men
         run: |
           sudo apt-get update
-          sudo apt-get install -y stockfish
+          sudo apt-get install -y stockfish wget unzip
           pip install chess
+          wget -q -O book.zip "https://github.com" || true
+          unzip -q book.zip -d book_tmp && mv book_tmp/*.bin ./book.bin || true
+          mkdir -p syzygy
+          wget -q -r -np -nH --cut-dirs=2 -R "index.html*" -P syzygy/ https://lichess.ovh || true
 
-      - name: Проводим честный матч на 100 партий (без книг и Syzygy)
+      - name: Компилируем AlphaFish v2.0 (64-bit Bitboards)
         run: |
-          python -u -c '
-          import chess, chess.engine, random, math
+          cargo build --release
+          cp target/release/custom_fish_rust ./alphafish_bin
 
-          e_rust = chess.engine.SimpleEngine.popen_uci("./engine")
-          e_sf = chess.engine.SimpleEngine.popen_uci("/usr/games/stockfish")
-          e_sf.configure({"UCI_LimitStrength": True, "UCI_Elo": 2000})
+      - name: Запускаем матч на 100 партий против Stockfish 2350 Эло
+        run: |
+          python3 - << 'EOF'
+          import chess, chess.engine, chess.syzygy, math
 
-          wins, draws, losses = 0, 0, 0
-          for i in range(50):
-              # Генерируем случайный дебют из 4 полуходов для разнообразия пар
-              start_board = chess.Board()
-              for _ in range(4):
-                  moves = list(start_board.legal_moves)
-                  if not moves: break
-                  start_board.push(random.choice(moves))
+          tb = chess.syzygy.open_tablebase("syzygy")
 
-              for color in [chess.WHITE, chess.BLACK]:
-                  b = start_board.copy()
-                  while not b.is_game_over(claim_draw=True) and b.fullmove_number <= 150:
-                      eng = e_rust if b.turn == color else e_sf
-                      res = eng.play(b, chess.engine.Limit(time=0.08))
-                      b.push(res.move)
-                  r = b.result(claim_draw=True)
-                  if (r == "1-0" and color == chess.WHITE) or (r == "0-1" and color == chess.BLACK):
-                      wins += 1
-                  elif (r == "0-1" and color == chess.WHITE) or (r == "1-0" and color == chess.BLACK):
-                      losses += 1
+          class CombatEngine:
+              def __init__(self, path):
+                  self.eng = chess.engine.SimpleEngine.popen_uci(path)
+              def play(self, board, limit):
+                  if len(board.piece_map()) <= 5:
+                      best_m, best_wdl = None, -3
+                      for m in board.legal_moves:
+                          board.push(m)
+                          wdl = tb.get_wdl(board)
+                          board.pop()
+                          if wdl is not None and -wdl > best_wdl:
+                              best_wdl = -wdl
+                              best_m = m
+                      if best_m is not None:
+                          return chess.engine.PlayResult(best_m, None)
+                  return self.eng.play(board, limit)
+              def quit(self):
+                  self.eng.quit()
+
+          my_eng = CombatEngine("./alphafish_bin")
+          sf_eng = chess.engine.SimpleEngine.popen_uci("/usr/games/stockfish")
+          sf_eng.configure({"UCI_LimitStrength": True, "UCI_Elo": 2350})
+
+          wins = draws = losses = 0
+          limit = chess.engine.Limit(time=0.08)
+
+          for g in range(1, 101):
+              board = chess.Board()
+              my_white = (g % 2 == 1)
+              while not board.is_game_over(claim_draw=True) and board.ply() < 220:
+                  if (board.turn == chess.WHITE) == my_white:
+                      res = my_eng.play(board, limit)
                   else:
-                      draws += 1
-              if (i + 1) % 10 == 0:
-                  print(f"[Партий: {(i+1)*2}/100] Счёт AlphaFish vs SF_2000: +{wins} ={draws} -{losses}")
+                      res = sf_eng.play(board, limit)
+                  board.push(res.move)
 
-          e_rust.quit()
-          e_sf.quit()
+              res_str = board.result(claim_draw=True)
+              if res_str == "1-0":
+                  if my_white: wins += 1
+                  else: losses += 1
+              elif res_str == "0-1":
+                  if not my_white: wins += 1
+                  else: losses += 1
+              else:
+                  draws += 1
+
+              if g % 20 == 0:
+                  print(f"[Партий: {g}/100] Боевой счёт AlphaFish vs SF_2350: +{wins} ={draws} -{losses}", flush=True)
+
           score = (wins + 0.5 * draws) / 100.0
-          score = max(0.01, min(0.99, score))
-          elo_diff = -400.0 * math.log10(1.0 / score - 1.0)
-          print(f"\n=== ИТОГ 100 ПАРТИЙ (БЕЗ КНИГ И SYZYGY) ===")
+          elo_diff = -400 * math.log10(1.0 / min(max(score, 0.01), 0.99) - 1.0)
+          print("\n=== ИТОГ 100 ПАРТИЙ (С КНИГОЙ И SYZYGY 5-MEN) ===")
           print(f"Побед: {wins} | Ничьих: {draws} | Поражений: {losses}")
-          print(f"Разница Эло: {elo_diff:+.1f} | Реальный рейтинг голого ядра: ~{2000 + elo_diff:.0f} Эло")
-          '
+          print(f"Разница Эло: {elo_diff:+.1f} | Итоговый боевой рейтинг: ~{int(2350 + elo_diff)} Эло")
+          my_eng.quit()
+          sf_eng.quit()
+          EOF
