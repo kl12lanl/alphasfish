@@ -1,4 +1,4 @@
-use crate::bb::{bishop_attacks, rook_attacks, Bitboard};
+use crate::bb::{bishop_attacks, queen_attacks, rook_attacks, TABLES};
 use crate::pos::{Position, WHITE};
 use std::fs;
 
@@ -123,23 +123,19 @@ impl NnueNet {
             acc_w[i] = self.b1[i] as i32;
             acc_b[i] = self.b1[i] as i32;
         }
-
         for p in 0..12usize {
             let mut bb = pos.pieces[p];
             let opp_p = if p < 6 { p + 6 } else { p - 6 };
             while !bb.is_empty() {
                 let sq = bb.pop_lsb();
-                let sq_w = sq ^ 56;
-                let sq_b = sq;
-                let off_w = (p * 64 + sq_w) * 256;
-                let off_b = (opp_p * 64 + sq_b) * 256;
+                let off_w = (p * 64 + (sq ^ 56)) * 256;
+                let off_b = (opp_p * 64 + sq) * 256;
                 for j in 0..256 {
                     acc_w[j] += self.w1[off_w + j] as i32;
                     acc_b[j] += self.w1[off_b + j] as i32;
                 }
             }
         }
-
         let (us, them) = if pos.side == WHITE { (&acc_w, &acc_b) } else { (&acc_b, &acc_w) };
         let mut sum = self.b2;
         for j in 0..256 {
@@ -158,98 +154,140 @@ pub fn evaluate(pos: &Position, net: &NnueNet) -> i32 {
     let not_w = !pos.occ[0];
     let not_b = !pos.occ[1];
 
-    // Белые фигуры
+    let wk = pos.pieces[5].lsb();
+    let bk = pos.pieces[11].lsb();
+    let w_king_zone = TABLES.king[wk].0;
+    let b_king_zone = TABLES.king[bk].0;
+    let mut w_att_units = 0;
+    let mut b_att_units = 0;
+
     let mut bb = pos.pieces[0];
     while !bb.is_empty() { let s = bb.pop_lsb(); mg += 100 + PAWN_PST[s]; eg += 115 + PAWN_PST[s]; }
     bb = pos.pieces[1];
-    while !bb.is_empty() { let s = bb.pop_lsb(); mg += 320 + KNIGHT_PST[s]; eg += 310 + KNIGHT_PST[s]; phase += 1; }
+    while !bb.is_empty() {
+        let s = bb.pop_lsb();
+        let att = TABLES.knight[s];
+        if (att.0 & b_king_zone) != 0 { w_att_units += 2; }
+        mg += 320 + KNIGHT_PST[s]; eg += 310 + KNIGHT_PST[s]; phase += 1;
+    }
     bb = pos.pieces[2];
     if bb.count() >= 2 { mg += 35; eg += 50; }
     while !bb.is_empty() {
         let s = bb.pop_lsb();
-        let mob = ((bishop_attacks(s, occ) & not_w).count() as i32 - 6) * 4;
+        let att = bishop_attacks(s, occ);
+        if (att.0 & b_king_zone) != 0 { w_att_units += 2; }
+        let mob = ((att & not_w).count() as i32 - 6) * 4;
         mg += 330 + BISHOP_PST[s] + mob; eg += 335 + BISHOP_PST[s] + mob; phase += 1;
     }
     bb = pos.pieces[3];
     while !bb.is_empty() {
         let s = bb.pop_lsb();
         let f = s % 8;
-        let mob = ((rook_attacks(s, occ) & not_w).count() as i32 - 7) * 3;
+        let att = rook_attacks(s, occ);
+        if (att.0 & b_king_zone) != 0 { w_att_units += 3; }
+        let mob = ((att & not_w).count() as i32 - 7) * 3;
         let open = if (pos.pieces[0].0 & FILE_MASKS[f]) == 0 {
             if (pos.pieces[6].0 & FILE_MASKS[f]) == 0 { 22 } else { 12 }
         } else { 0 };
         mg += 500 + ROOK_PST[s] + mob + open; eg += 525 + ROOK_PST[s] + mob + open; phase += 2;
     }
     bb = pos.pieces[4];
-    while !bb.is_empty() { let s = bb.pop_lsb(); mg += 900 + QUEEN_PST[s]; eg += 930 + QUEEN_PST[s]; phase += 4; }
-    let wk = pos.pieces[5].lsb();
+    while !bb.is_empty() {
+        let s = bb.pop_lsb();
+        let att = queen_attacks(s, occ);
+        if (att.0 & b_king_zone) != 0 { w_att_units += 5; }
+        mg += 900 + QUEEN_PST[s]; eg += 930 + QUEEN_PST[s]; phase += 4;
+    }
     mg += KING_MG_PST[wk]; eg += KING_EG_PST[wk];
 
-    // Чёрные фигуры
     bb = pos.pieces[6];
     while !bb.is_empty() { let s = bb.pop_lsb(); mg -= 100 + PAWN_PST[s ^ 56]; eg -= 115 + PAWN_PST[s ^ 56]; }
     bb = pos.pieces[7];
-    while !bb.is_empty() { let s = bb.pop_lsb(); mg -= 320 + KNIGHT_PST[s ^ 56]; eg -= 310 + KNIGHT_PST[s ^ 56]; phase += 1; }
+    while !bb.is_empty() {
+        let s = bb.pop_lsb();
+        let att = TABLES.knight[s];
+        if (att.0 & w_king_zone) != 0 { b_att_units += 2; }
+        mg -= 320 + KNIGHT_PST[s ^ 56]; eg -= 310 + KNIGHT_PST[s ^ 56]; phase += 1;
+    }
     bb = pos.pieces[8];
     if bb.count() >= 2 { mg -= 35; eg -= 50; }
     while !bb.is_empty() {
         let s = bb.pop_lsb();
-        let mob = ((bishop_attacks(s, occ) & not_b).count() as i32 - 6) * 4;
+        let att = bishop_attacks(s, occ);
+        if (att.0 & w_king_zone) != 0 { b_att_units += 2; }
+        let mob = ((att & not_b).count() as i32 - 6) * 4;
         mg -= 330 + BISHOP_PST[s ^ 56] + mob; eg -= 335 + BISHOP_PST[s ^ 56] + mob; phase += 1;
     }
     bb = pos.pieces[9];
     while !bb.is_empty() {
         let s = bb.pop_lsb();
         let f = s % 8;
-        let mob = ((rook_attacks(s, occ) & not_b).count() as i32 - 7) * 3;
+        let att = rook_attacks(s, occ);
+        if (att.0 & w_king_zone) != 0 { b_att_units += 3; }
+        let mob = ((att & not_b).count() as i32 - 7) * 3;
         let open = if (pos.pieces[6].0 & FILE_MASKS[f]) == 0 {
             if (pos.pieces[0].0 & FILE_MASKS[f]) == 0 { 22 } else { 12 }
         } else { 0 };
         mg -= 500 + ROOK_PST[s ^ 56] + mob + open; eg -= 525 + ROOK_PST[s ^ 56] + mob + open; phase += 2;
     }
     bb = pos.pieces[10];
-    while !bb.is_empty() { let s = bb.pop_lsb(); mg -= 900 + QUEEN_PST[s ^ 56]; eg -= 930 + QUEEN_PST[s ^ 56]; phase += 4; }
-    let bk = pos.pieces[11].lsb();
+    while !bb.is_empty() {
+        let s = bb.pop_lsb();
+        let att = queen_attacks(s, occ);
+        if (att.0 & w_king_zone) != 0 { b_att_units += 5; }
+        mg -= 900 + QUEEN_PST[s ^ 56]; eg -= 930 + QUEEN_PST[s ^ 56]; phase += 4;
+    }
     mg -= KING_MG_PST[bk ^ 56]; eg -= KING_EG_PST[bk ^ 56];
 
-    // Проходные пешки через битовые маски
+    // Безопасность королей (пешечный щит + квадратичный штраф за концентрацию атаки)
+    let (wkf, wkr) = (wk % 8, wk / 8);
+    if wkr <= 1 {
+        for df in -1i32..=1 {
+            let nf = wkf as i32 + df;
+            if (0..8).contains(&nf) && (pos.pieces[0].0 & FILE_MASKS[nf as usize] & 0x0000000000FFFF00) == 0 {
+                mg -= 22;
+            }
+        }
+    }
+    let (bkf, bkr) = (bk % 8, bk / 8);
+    if bkr >= 6 {
+        for df in -1i32..=1 {
+            let nf = bkf as i32 + df;
+            if (0..8).contains(&nf) && (pos.pieces[6].0 & FILE_MASKS[nf as usize] & 0x00FFFF0000000000) == 0 {
+                mg += 22;
+            }
+        }
+    }
+    mg += (w_att_units * w_att_units * 3).min(220);
+    mg -= (b_att_units * b_att_units * 3).min(220);
+
+    // Проходные пешки
     let mut wp = pos.pieces[0];
     while !wp.is_empty() {
         let s = wp.pop_lsb();
-        let r = s / 8;
-        let f = s % 8;
+        let (r, f) = (s / 8, s % 8);
         let mut span = FILE_MASKS[f];
         if f > 0 { span |= FILE_MASKS[f - 1]; }
         if f < 7 { span |= FILE_MASKS[f + 1]; }
-        let ahead = !0u64 << ((r + 1) * 8);
-        if (pos.pieces[6].0 & span & ahead) == 0 {
-            let pb = (r as i32) * 18;
+        if (pos.pieces[6].0 & span & (!0u64 << ((r + 1) * 8))) == 0 {
+            let pb = (r as i32) * 20;
             mg += pb / 2; eg += pb;
         }
     }
     let mut bp = pos.pieces[6];
     while !bp.is_empty() {
         let s = bp.pop_lsb();
-        let r = s / 8;
-        let f = s % 8;
+        let (r, f) = (s / 8, s % 8);
         let mut span = FILE_MASKS[f];
         if f > 0 { span |= FILE_MASKS[f - 1]; }
         if f < 7 { span |= FILE_MASKS[f + 1]; }
-        let ahead = (1u64 << (r * 8)) - 1;
-        if (pos.pieces[0].0 & span & ahead) == 0 {
-            let pb = ((7 - r) as i32) * 18;
-            mg -= pb / 2; eg -= pb;
-        }
-    }
-
-    let pc = phase.min(24);
-    let hce = (mg * pc + eg * (24 - pc)) / 24;
-    let stm = if pos.side == WHITE { hce } else { -hce };
-
-    if pc <= 6 || !net.loaded {
-        stm
-    } else {
-        let nnue = net.eval(pos).clamp(-350, 350);
-        (stm * 4 + nnue) / 5
-    }
+        if (pos.pieces[0].0 & span & ((1u64 << (r * 8)) - 1)) == 0 {
+let pb = ((7 - r) as i32) * 20;
+mg -= pb / 2; eg -= pb;
+}
+}
+let pc = phase.min(24);
+let hce = (mg * pc + eg * (24 - pc)) / 24;
+let stm = if pos.side == WHITE { hce } else { -hce };
+if pc <= 6 || !net.loaded { stm } else { (stm * 4 + net.eval(pos).clamp(-350, 350)) / 5 }
 }

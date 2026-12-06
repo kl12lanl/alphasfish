@@ -1,4 +1,5 @@
-name: Full Combat Benchmark (Book + Syzygy vs SF_2350)
+
+name: Full Combat Benchmark (Book + Syzygy 7-men vs SF_2550)
 
 on:
   workflow_dispatch:
@@ -11,55 +12,93 @@ jobs:
       - name: Скачиваем код репозитория
         uses: actions/checkout@v4
 
-      - name: Устанавливаем Rust, Stockfish и библиотеки
+      - name: Устанавливаем Rust
         uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: stable
 
-      - name: Ставим зависимости и скачиваем книгу + Syzygy 5-men
+      - name: Ставим Stockfish и генерируем книгу Polyglot
         run: |
           sudo apt-get update
-          sudo apt-get install -y stockfish wget unzip
-          pip install chess
-          wget -q -O book.zip "https://github.com" || true
-          unzip -q book.zip -d book_tmp && mv book_tmp/*.bin ./book.bin || true
-          mkdir -p syzygy
-          wget -q -r -np -nH --cut-dirs=2 -R "index.html*" -P syzygy/ https://lichess.ovh || true
+          sudo apt-get install -y stockfish
+          pip install chess requests
+          python3 - << 'EOF'
+          import chess, chess.engine, chess.polyglot, struct, random
+
+          sf = chess.engine.SimpleEngine.popen_uci("/usr/games/stockfish")
+          entries = {}
+          openings = [
+              [], ["e2e4", "e7e5"], ["e2e4", "c7c5"], ["e2e4", "e7e6"], ["e2e4", "c7c6"],
+              ["d2d4", "d7d5"], ["d2d4", "g8f6"], ["c2c4", "e7e5"], ["c2c4", "g8f6"], ["g1f3", "d7d5"]
+          ]
+          for base in openings:
+              b = chess.Board()
+              for u in base: b.push_uci(u)
+              for _ in range(25):
+                  tb = b.copy()
+                  for ply in range(14):
+                      if tb.is_game_over(): break
+                      h = chess.polyglot.zobrist_hash(tb)
+                      info = sf.analyse(tb, chess.engine.Limit(nodes=8000), multipv=2)
+                      for idx, item in enumerate(info):
+                          mv = item["pv"][0]
+                          raw = mv.from_square | (mv.to_square << 6)
+                          if mv.promotion:
+                              raw |= ({chess.KNIGHT:1, chess.BISHOP:2, chess.ROOK:3, chess.QUEEN:4}[mv.promotion] << 12)
+                          w = 100 if idx == 0 else 40
+                          entries[(h, raw)] = max(entries.get((h, raw), 0), w)
+                      chosen = info[0]["pv"][0] if (ply > 2 or len(info) == 1) else random.choice(info)["pv"][0]
+                      tb.push(chosen)
+          sf.quit()
+          sorted_e = sorted(entries.items(), key=lambda x: x[0][0])
+          with open("book.bin", "wb") as f:
+              for (h, raw), w in sorted_e:
+                  f.write(struct.pack(">QHHI", h, raw, w, 0))
+          print(f"[BOOK GEN] Сгенерировано {len(sorted_e)} дебютных позиций в book.bin!", flush=True)
+          EOF
 
       - name: Компилируем AlphaFish v2.0 (64-bit Bitboards)
         run: |
           cargo build --release
           cp target/release/custom_fish_rust ./alphafish_bin
 
-      - name: Запускаем матч на 100 партий против Stockfish 2350 Эло
+      - name: Запускаем матч на 100 партий против Stockfish 2550 Эло (с Syzygy 7-men)
         run: |
           python3 - << 'EOF'
-          import chess, chess.engine, chess.syzygy, math
+          import chess, chess.engine, requests, math, os
 
-          tb = chess.syzygy.open_tablebase("syzygy")
+          print(f"[INFO] Книга book.bin загружена: {os.path.exists('book.bin')} | Базы Syzygy 3-7 фигур: Lichess Cloud API", flush=True)
+          session = requests.Session()
+
+          def probe_syzygy_7men(board):
+              try:
+                  base = "https://lichess.ovh" + "/standard?fen="
+                  url = base + board.fen().replace(" ", "_")
+                  r = session.get(url, timeout=0.6)
+                  if r.status_code == 200:
+                      moves = r.json().get("moves", [])
+                      if moves:
+                          uci = moves[0].get("uci")
+                          mv = chess.Move.from_uci(uci)
+                          if mv in board.legal_moves:
+                              return mv
+              except Exception:
+                  pass
+              return None
 
           class CombatEngine:
               def __init__(self, path):
                   self.eng = chess.engine.SimpleEngine.popen_uci(path)
               def play(self, board, limit):
-                  if len(board.piece_map()) <= 5:
-                      best_m, best_wdl = None, -3
-                      for m in board.legal_moves:
-                          board.push(m)
-                          wdl = tb.get_wdl(board)
-                          board.pop()
-                          if wdl is not None and -wdl > best_wdl:
-                              best_wdl = -wdl
-                              best_m = m
-                      if best_m is not None:
-                          return chess.engine.PlayResult(best_m, None)
+                  if len(board.piece_map()) <= 7:
+                      mv7 = probe_syzygy_7men(board)
+                      if mv7 is not None:
+                          return chess.engine.PlayResult(mv7, None)
                   return self.eng.play(board, limit)
               def quit(self):
                   self.eng.quit()
 
           my_eng = CombatEngine("./alphafish_bin")
           sf_eng = chess.engine.SimpleEngine.popen_uci("/usr/games/stockfish")
-          sf_eng.configure({"UCI_LimitStrength": True, "UCI_Elo": 2350})
+          sf_eng.configure({"UCI_LimitStrength": True, "UCI_Elo": 2550})
 
           wins = draws = losses = 0
           limit = chess.engine.Limit(time=0.08)
@@ -85,13 +124,13 @@ jobs:
                   draws += 1
 
               if g % 20 == 0:
-                  print(f"[Партий: {g}/100] Боевой счёт AlphaFish vs SF_2350: +{wins} ={draws} -{losses}", flush=True)
+                  print(f"[Партий: {g}/100] Боевой счёт AlphaFish (Syzygy 7-men) vs SF_2550: +{wins} ={draws} -{losses}", flush=True)
 
           score = (wins + 0.5 * draws) / 100.0
           elo_diff = -400 * math.log10(1.0 / min(max(score, 0.01), 0.99) - 1.0)
-          print("\n=== ИТОГ 100 ПАРТИЙ (С КНИГОЙ И SYZYGY 5-MEN) ===")
+          print("\n=== ИТОГ 100 ПАРТИЙ (КНИГА + SYZYGY 7-MEN vs SF_2550) ===")
           print(f"Побед: {wins} | Ничьих: {draws} | Поражений: {losses}")
-          print(f"Разница Эло: {elo_diff:+.1f} | Итоговый боевой рейтинг: ~{int(2350 + elo_diff)} Эло")
+          print(f"Разница Эло: {elo_diff:+.1f} | Итоговый боевой рейтинг: ~{int(2550 + elo_diff)} Эло")
           my_eng.quit()
           sf_eng.quit()
           EOF
