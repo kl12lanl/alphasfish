@@ -72,7 +72,7 @@ impl Position {
             } else if cap != NONE || flag == 2 {
                 let p_idx = self.board[from] as usize;
                 let c_idx = if flag == 2 { 0 } else { cap as usize };
-                100_000 + MVV_VAL[c_idx] * 10 - MVV_VAL[p_idx]
+                100_000 + mvv_val(c_idx) * 10 - mvv_val(p_idx)
             } else if mv == k1 {
                 90_000
             } else if mv == k2 {
@@ -80,7 +80,8 @@ impl Position {
             } else {
                 hist[self.board[from] as usize][to]
             };
-            if promo != 0 { sc += 50_000 + MVV_VAL[promo as usize]; }
+            if promo != 0 { sc += 50_000 + mvv_val(promo as usize); }
+
             list.push(mv, sc);
         };
 
