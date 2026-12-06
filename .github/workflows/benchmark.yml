@@ -1,4 +1,3 @@
-
 name: Full Combat Benchmark (Book + Syzygy 7-men vs SF_2550)
 
 on:
@@ -60,12 +59,13 @@ jobs:
           cargo build --release
           cp target/release/custom_fish_rust ./alphafish_bin
 
-      - name: Запускаем матч на 100 партий против Stockfish 2550 Эло (с Syzygy 7-men)
+      - name: Запускаем матч на 100 партий против Stockfish 2550 Эло (с книгой и Syzygy 7-men)
         run: |
           python3 - << 'EOF'
-          import chess, chess.engine, requests, math, os
+          import chess, chess.engine, chess.polyglot, requests, math, os
 
-          print(f"[INFO] Книга book.bin загружена: {os.path.exists('book.bin')} | Базы Syzygy 3-7 фигур: Lichess Cloud API", flush=True)
+          book_reader = chess.polyglot.open_reader("book.bin") if os.path.exists("book.bin") else None
+          print(f"[INFO] Книга book.bin загружена: {book_reader is not None} | Базы Syzygy 3-7 фигур: Lichess Cloud API", flush=True)
           session = requests.Session()
 
           def probe_syzygy_7men(board):
@@ -88,12 +88,20 @@ jobs:
               def __init__(self, path):
                   self.eng = chess.engine.SimpleEngine.popen_uci(path)
               def play(self, board, limit):
+                  if book_reader is not None and board.ply() < 24:
+                      try:
+                          entry = book_reader.weighted_choice(board)
+                          return chess.engine.PlayResult(entry.move, None)
+                      except IndexError:
+                          pass
                   if len(board.piece_map()) <= 7:
                       mv7 = probe_syzygy_7men(board)
                       if mv7 is not None:
                           return chess.engine.PlayResult(mv7, None)
                   return self.eng.play(board, limit)
               def quit(self):
+                  if book_reader is not None:
+                      book_reader.close()
                   self.eng.quit()
 
           my_eng = CombatEngine("./alphafish_bin")
@@ -124,7 +132,7 @@ jobs:
                   draws += 1
 
               if g % 20 == 0:
-                  print(f"[Партий: {g}/100] Боевой счёт AlphaFish (Syzygy 7-men) vs SF_2550: +{wins} ={draws} -{losses}", flush=True)
+                  print(f"[Партий: {g}/100] Боевой счёт AlphaFish (Book + Syzygy 7-men) vs SF_2550: +{wins} ={draws} -{losses}", flush=True)
 
           score = (wins + 0.5 * draws) / 100.0
           elo_diff = -400 * math.log10(1.0 / min(max(score, 0.01), 0.99) - 1.0)
