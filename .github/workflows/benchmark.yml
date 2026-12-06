@@ -29,7 +29,7 @@ jobs:
       - name: Компилируем AlphaFish v2.0 (64-bit Bitboards)
         run: |
           cargo build --release
-         cp target/release/custom_fish_rust ./alphafish_bin
+          cp target/release/custom_fish_rust ./alphafish_bin
 
       - name: Запускаем матч на 100 партий против Stockfish 2350 Эло
         run: |
