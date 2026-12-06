@@ -39,7 +39,19 @@ impl MoveList {
     }
 }
 
-const MVV_VAL: [i32; 13] =;
+#[inline(always)]
+const fn mvv_val(p: usize) -> i32 {
+    match p {
+        0 | 6 => 100,
+        1 | 7 => 320,
+        2 | 8 => 330,
+        3 | 9 => 500,
+        4 | 10 => 900,
+        5 | 11 => 10000,
+        _ => 0,
+    }
+}
+
 
 impl Position {
     pub fn generate_moves(&self, list: &mut MoveList, caps_only: bool, tt_move: Move, k1: Move, k2: Move, hist: &[[i32; 64]; 12]) {
