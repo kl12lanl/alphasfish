@@ -195,7 +195,7 @@ impl Engine {
             writeln!(stdout, "info depth {} nodes {} nps {}", reached_depth, engine.nodes, nps).unwrap();
             writeln!(stdout, "bestmove {}", best_move.to_uci()).unwrap();
             stdout.flush().unwrap();
-        } else if line == "quit" {
+   } else if line == "quit" {
             break;
         }
     }
