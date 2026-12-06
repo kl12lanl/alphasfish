@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   train:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     timeout-minutes: 340
     steps:
       - name: Скачиваем код репозитория
