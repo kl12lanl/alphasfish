@@ -14,15 +14,47 @@ jobs:
       - name: Устанавливаем Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Ставим Stockfish, книгу Polyglot и локальные Syzygy 5-men
+      - name: Ставим Stockfish, генерируем книгу Polyglot и качаем Syzygy
         run: |
           sudo apt-get update
-          sudo apt-get install -y stockfish wget unzip
+          sudo apt-get install -y stockfish wget
           pip install chess requests
-          wget -q -O book.zip "https://github.com" || true
-          unzip -q -o book.zip && mv *.bin ./book.bin 2>/dev/null || true
           mkdir -p syzygy
-          wget -q -r -np -nH --cut-dirs=3 -R "index.html*" -P syzygy/ "https://lichess.ovh" || true
+          wget -q -U "Mozilla/5.0" -r -np -nH --cut-dirs=3 -R "index.html*" -P syzygy/ "https://lichess.ovh" || true
+          python3 - << 'EOF'
+          import chess, chess.engine, chess.polyglot, struct, random
+
+          sf = chess.engine.SimpleEngine.popen_uci("/usr/games/stockfish")
+          entries = {}
+          openings = [
+              [], ["e2e4", "e7e5"], ["e2e4", "c7c5"], ["e2e4", "e7e6"], ["e2e4", "c7c6"],
+              ["d2d4", "d7d5"], ["d2d4", "g8f6"], ["c2c4", "e7e5"], ["c2c4", "g8f6"], ["g1f3", "d7d5"]
+          ]
+          for base in openings:
+              b = chess.Board()
+              for u in base: b.push_uci(u)
+              for _ in range(25):
+                  tb = b.copy()
+                  for ply in range(14):
+                      if tb.is_game_over(): break
+                      h = chess.polyglot.zobrist_hash(tb)
+                      info = sf.analyse(tb, chess.engine.Limit(nodes=8000), multipv=2)
+                      for idx, item in enumerate(info):
+                          mv = item["pv"][0]
+                          raw = mv.from_square | (mv.to_square << 6)
+                          if mv.promotion:
+                              raw |= ({chess.KNIGHT:1, chess.BISHOP:2, chess.ROOK:3, chess.QUEEN:4}[mv.promotion] << 12)
+                          w = 100 if idx == 0 else 40
+                          entries[(h, raw)] = max(entries.get((h, raw), 0), w)
+                      chosen = info[0]["pv"][0] if (ply > 2 or len(info) == 1) else random.choice(info)["pv"][0]
+                      tb.push(chosen)
+          sf.quit()
+          sorted_e = sorted(entries.items(), key=lambda x: x[0][0])
+          with open("book.bin", "wb") as f:
+              for (h, raw), w in sorted_e:
+                  f.write(struct.pack(">QHHI", h, raw, w, 0))
+          print(f"[BOOK GEN] Сгенерировано {len(sorted_e)} дебютных позиций в book.bin!", flush=True)
+          EOF
 
       - name: Компилируем AlphaFish v2.0 (64-bit Bitboards)
         run: |
@@ -69,7 +101,7 @@ jobs:
                               best_m = m
                       if best_m is not None:
                           return chess.engine.PlayResult(best_m, None)
-                  elif pieces_cnt <= 7:
+                  if pieces_cnt <= 7:
                       mv7 = probe_syzygy_7men(board)
                       if mv7 is not None:
                           return chess.engine.PlayResult(mv7, None)
