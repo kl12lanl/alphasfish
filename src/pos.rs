@@ -292,7 +292,7 @@ impl Position {
         if self.hist_len < 4 { return false; }
         let mut i = self.hist_len - 2;
         loop {
-Используйте код с осторожностью.
+
 if self.history_hash[i] == self.hash { return true; }
 if i < 2 { break; }
 i -= 2;
