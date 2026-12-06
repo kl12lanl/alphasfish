@@ -1,3 +1,4 @@
+
 name: Full Combat Benchmark (Book + Syzygy 7-men vs SF_2550)
 
 on:
@@ -14,18 +15,11 @@ jobs:
       - name: Устанавливаем Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Ставим Stockfish, таблицы Syzygy 3-4-5 и книгу Polyglot
+      - name: Ставим Stockfish и генерируем книгу Polyglot
         run: |
           sudo apt-get update
-          sudo apt-get install -y stockfish git
+          sudo apt-get install -y stockfish
           pip install chess requests
-                   REPO_URL="https://github.com""/niklasf/syzygy-tables.git"
-          git clone --depth 1 "$REPO_URL" syzygy_repo
-          mkdir -p syzygy && cp syzygy_repo/3-4-5/* syzygy/ && rm -rf syzygy_repo
-
-          mkdir -p syzygy
-          cp syzygy_repo/3-4-5/*.rtbw syzygy_repo/3-4-5/*.rtbz syzygy/
-          rm -rf syzygy_repo
           python3 - << 'EOF'
           import chess, chess.engine, chess.polyglot, struct, random
 
@@ -69,15 +63,15 @@ jobs:
       - name: Запускаем матч на 100 партий против Stockfish 2550 Эло (с Syzygy 7-men)
         run: |
           python3 - << 'EOF'
-          import chess, chess.engine, chess.syzygy, requests, math, os
+          import chess, chess.engine, requests, math, os
 
-          print(f"[INFO] Книга book.bin загружена: {os.path.exists('book.bin')} | Локальных файлов Syzygy 5-men: {len(os.listdir('syzygy'))}", flush=True)
-          tb = chess.syzygy.open_tablebase("syzygy")
+          print(f"[INFO] Книга book.bin загружена: {os.path.exists('book.bin')} | Базы Syzygy 3-7 фигур: Lichess Cloud API", flush=True)
           session = requests.Session()
 
           def probe_syzygy_7men(board):
               try:
-                  url = f"https://lichess.ovh{board.fen().replace(' ', '_')}"
+                  base = "https://lichess.ovh" + "/standard?fen="
+                  url = base + board.fen().replace(" ", "_")
                   r = session.get(url, timeout=0.6)
                   if r.status_code == 200:
                       moves = r.json().get("moves", [])
@@ -94,19 +88,7 @@ jobs:
               def __init__(self, path):
                   self.eng = chess.engine.SimpleEngine.popen_uci(path)
               def play(self, board, limit):
-                  pieces_cnt = len(board.piece_map())
-                  if pieces_cnt <= 5:
-                      best_m, best_wdl = None, -3
-                      for m in board.legal_moves:
-                          board.push(m)
-                          wdl = tb.get_wdl(board)
-                          board.pop()
-                          if wdl is not None and -wdl > best_wdl:
-                              best_wdl = -wdl
-                              best_m = m
-                      if best_m is not None:
-                          return chess.engine.PlayResult(best_m, None)
-                  if pieces_cnt <= 7:
+                  if len(board.piece_map()) <= 7:
                       mv7 = probe_syzygy_7men(board)
                       if mv7 is not None:
                           return chess.engine.PlayResult(mv7, None)
