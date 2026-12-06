@@ -14,13 +14,15 @@ jobs:
       - name: Устанавливаем Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Ставим Stockfish, генерируем книгу Polyglot и качаем Syzygy
+      - name: Ставим Stockfish, таблицы Syzygy 3-4-5 и книгу Polyglot
         run: |
           sudo apt-get update
-          sudo apt-get install -y stockfish wget
+          sudo apt-get install -y stockfish git
           pip install chess requests
+          git clone --depth 1 https://github.com syzygy_repo
           mkdir -p syzygy
-          wget -q -U "Mozilla/5.0" -r -np -nH --cut-dirs=3 -R "index.html*" -P syzygy/ "https://lichess.ovh" || true
+          cp syzygy_repo/3-4-5/*.rtbw syzygy_repo/3-4-5/*.rtbz syzygy/
+          rm -rf syzygy_repo
           python3 - << 'EOF'
           import chess, chess.engine, chess.polyglot, struct, random
 
