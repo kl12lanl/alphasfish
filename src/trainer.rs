@@ -83,9 +83,10 @@ fn collect_positions(pgn_path: &str, max_pos: usize) -> Vec<(Vec<String>, Vec<us
                     seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
                     if ply >= 6 && !engine.in_check(engine.side) && (seed % 100) < 60 {
                        if ply >= 6 && !engine.in_check(engine.side) && (seed % 100) < 60 {
-                        let (us, them) = extract_features(&engine);
-                        positions.push((hist.clone(), us, them));
-                        if positions.len() >= max_pos { return positions; }
+    let (us, them) = extract_features(&engine);
+    out.push((hist.clone(), us, them));
+    if out.len() >= max_pos { return; }
+
                     }
                 }
                 game_moves.clear();
