@@ -176,7 +176,5 @@ pub fn run_native_selfplay(total_games: usize, threads: usize, out_bin: &str) {
         all_pos += pos;
     }
     writer.flush().unwrap();
-    println!(
-        "[ГОТОВО!] Сгенерировано {} партий ({} позиций) в бинарном формате за {:.1} сек!",
-        total_games, all_pos, t0.elapsed().as_secs_f64()
-    );
+    println!("[ГОТОВО!] {} партий ({} позиций) за {:.1} сек!", total_games, all_pos, t0.elapsed().as_secs_f64());
+}
