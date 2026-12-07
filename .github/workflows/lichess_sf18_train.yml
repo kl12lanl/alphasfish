@@ -35,22 +35,17 @@ jobs:
           sudo apt-get install -y stockfish
           pip install requests chess
 
-      - name: Потоковый сбор партий топ-ботов Lichess и обучение NNUE в Rust (цель 50M)
+       - name: Потоковый сбор партий топ-ботов Lichess и обучение NNUE в Rust (цель 50M)
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "bot@example.com"
 
           python3 - << 'EOF'
-          import os, time, struct, random, subprocess, requests, chess, chess.pgn, chess.engine
+          import os, json, time, struct, random, subprocess, requests, chess, chess.pgn, chess.engine
 
           TARGET_TOTAL = 50_000_000
           BATCH_POSITIONS = 300_000
           MAX_RUNTIME = 5 * 3600
-
-          TOP_BOTS = [
-              "Stockfish_18", "ToromBot", "Lc0Test", "DragonBot", "KomodoDragon",
-              "ProteusSF-lite", "BerserkBot", "EtherealBot", "CaissaBot", "KoivistoBot"
-          ]
 
           progress_file = "lichess_50m_progress.txt"
           processed_total = 0
@@ -79,68 +74,97 @@ jobs:
                   buf += struct.pack("<HH", u, t)
               return buf
 
-          t0 = time.time()
           session = requests.Session()
-          session.headers.update({"Accept": "application/x-chess-pgn"})
-          api_base = "https://lichess.org" + "/api/games/user/"
+          session.headers.update({"User-Agent": "AlphaFish-NNUE-Trainer/2.0"})
+          lichess_host = "https://lichess.org"
+
+          def get_strong_online_bots():
+              bots = []
+              try:
+                  with session.get(f"{lichess_host}/api/bot/online?nb=100", stream=True, timeout=20) as r:
+                      for line in r.iter_lines():
+                          if not line: continue
+                          data = json.loads(line.decode("utf-8"))
+                          perfs = data.get("perfs", {})
+                          max_r = max((v.get("rating", 0) for v in perfs.values() if isinstance(v, dict)), default=0)
+                          if max_r >= 2650:
+                              bots.append((data["id"], max_r))
+              except Exception as e:
+                  print(f"[WARN] Ошибка списка онлайн-ботов: {e}", flush=True)
+              bots.sort(key=lambda x: -x[1])
+              return [b[0] for b in bots] or ["TuroChamp", "LeelaChessOfficial", "Stockfish_17"]
+
+          t0 = time.time()
+          seen_bots = set()
 
           while time.time() - t0 < MAX_RUNTIME and processed_total < TARGET_TOTAL:
-              bot = random.choice(TOP_BOTS)
-              print(f"\n[STREAM] Качаю партии топ-бота Lichess: {bot} (Прогресс: {processed_total:,} / {TARGET_TOTAL:,})...", flush=True)
+              candidates = [b for b in get_strong_online_bots() if b not in seen_bots]
+              if not candidates:
+                  seen_bots.clear()
+                  candidates = get_strong_online_bots()
+
               bin_data = bytearray()
               count = 0
-              try:
-                  url = f"{api_base}{bot}?max=800&rated=true&perfType=blitz,rapid,bullet&evals=true"
-                  with session.get(url, stream=True, timeout=30) as resp:
-                      if resp.status_code != 200:
-                          time.sleep(5)
-                          continue
-                      lines = (line.decode("utf-8", errors="ignore") for line in resp.iter_lines())
-                      while count < BATCH_POSITIONS and (time.time() - t0 < MAX_RUNTIME):
-                          game = chess.pgn.read_game(lines)
-                          if game is None: break
-                          res = game.headers.get("Result", "*")
-                          if res not in ("1-0", "0-1", "1/2-1/2"): continue
-                          wdl_w = 600 if res == "1-0" else (-600 if res == "0-1" else 0)
 
-                          board = game.board()
-                          node = game
-                          ply = 0
-                          while node.variations:
-                              next_node = node.variation(0)
-                              board.push(next_node.move)
-                              node = next_node
-                              ply += 1
-                              if ply >= 8 and not board.is_check() and random.random() < 0.5:
-                                  ev = node.eval()
-                                  if ev is not None:
-                                      cp = ev.pov(board.turn).score(mate_score=2000)
-                                  else:
-                                      info = sf.analyse(board, chess.engine.Limit(nodes=1200))
-                                      cp = info["score"].pov(board.turn).score(mate_score=2000)
-                                  wdl_stm = wdl_w if board.turn == chess.WHITE else -wdl_w
-                                  blended_cp = int(0.8 * cp + 0.2 * wdl_stm)
-                                  bin_data += pack_board(board, blended_cp)
-                                  count += 1
-                                  if count >= BATCH_POSITIONS: break
-              except Exception as e:
-                  print(f"[WARN] Сбой потока {bot}: {e}", flush=True)
-                  time.sleep(3)
+              for bot in candidates:
+                  if count >= BATCH_POSITIONS or (time.time() - t0 >= MAX_RUNTIME):
+                      break
+                  seen_bots.add(bot)
+                  print(f"[STREAM] Качаю до 2500 партий топ-бота Lichess: {bot} (Набрано в батче: {count:,} / {BATCH_POSITIONS:,})...", flush=True)
+                  try:
+                      url = f"{lichess_host}/api/games/user/{bot}?max=2500&rated=true&evals=true"
+                      with session.get(url, headers={"Accept": "application/x-chess-pgn"}, stream=True, timeout=40) as resp:
+                          if resp.status_code != 200:
+                              print(f"  [HTTP {resp.status_code}] Пропускаю {bot}", flush=True)
+                              time.sleep(2)
+                              continue
+                          lines = (line.decode("utf-8", errors="ignore") for line in resp.iter_lines())
+                          while count < BATCH_POSITIONS and (time.time() - t0 < MAX_RUNTIME):
+                              game = chess.pgn.read_game(lines)
+                              if game is None: break
+                              res = game.headers.get("Result", "*")
+                              if res not in ("1-0", "0-1", "1/2-1/2"): continue
+                              wdl_w = 600 if res == "1-0" else (-600 if res == "0-1" else 0)
+
+                              board = game.board()
+                              node = game
+                              ply = 0
+                              while node.variations:
+                                  next_node = node.variation(0)
+                                  board.push(next_node.move)
+                                  node = next_node
+                                  ply += 1
+                                  if ply >= 8 and not board.is_check() and random.random() < 0.6:
+                                      ev = node.eval()
+                                      if ev is not None:
+                                          cp = ev.pov(board.turn).score(mate_score=2000)
+                                      else:
+                                          info = sf.analyse(board, chess.engine.Limit(nodes=1200))
+                                          cp = info["score"].pov(board.turn).score(mate_score=2000)
+                                      wdl_stm = wdl_w if board.turn == chess.WHITE else -wdl_w
+                                      blended_cp = int(0.8 * cp + 0.2 * wdl_stm)
+                                      bin_data += pack_board(board, blended_cp)
+                                      count += 1
+                                      if count >= BATCH_POSITIONS: break
+                  except Exception as e:
+                      print(f"  [WARN] Сбой потока {bot}: {e}", flush=True)
+                      time.sleep(2)
 
               if count < 5000:
+                  time.sleep(5)
                   continue
 
               with open("train_data.bin", "wb") as f:
                   f.write(bin_data)
 
-              print(f"[RUST ADAM] Обучаю NNUE на {count:,} позициях топ-ботов Lichess...", flush=True)
+              print(f"\n[RUST ADAM] Обучаю NNUE на {count:,} позициях топ-ботов Lichess...", flush=True)
               subprocess.run(["./engine_rust", "train"], check=True)
 
               processed_total += count
               with open(progress_file, "w") as f:
                   f.write(str(processed_total))
 
-              os.system(f'git add custom_net.nnue {progress_file} && git commit -m "Lichess SF18 NNUE: {processed_total:,} / 50,000,000 позиций" || true')
+              os.system(f'git add custom_net.nnue {progress_file} && git commit -m "Lichess Top-Bots NNUE: {processed_total:,} / 50,000,000 позиций" || true')
               os.system('git fetch origin main && git merge -s recursive -X ours origin/main -m "Sync" || true && git push')
 
           sf.quit()
