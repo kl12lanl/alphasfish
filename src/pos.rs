@@ -292,11 +292,46 @@ impl Position {
         if self.hist_len < 4 { return false; }
         let mut i = self.hist_len - 2;
         loop {
-
 if self.history_hash[i] == self.hash { return true; }
 if i < 2 { break; }
 i -= 2;
 }
 false
+}
+pub fn to_fen(&self) -> String {
+let mut s = String::with_capacity(80);
+const CHARS: [u8; 12] = *b"PNBRQKpnbrqk";
+for r in (0..8).rev() {
+let mut empty = 0;
+for f in 0..8 {
+let p = self.board[r * 8 + f];
+if p == NONE {
+empty += 1;
+} else {
+if empty > 0 { s.push((b'0' + empty) as char); empty = 0; }
+s.push(CHARS[p as usize] as char);
+}
+}
+if empty > 0 { s.push((b'0' + empty) as char); }
+if r > 0 { s.push('/'); }
+}
+s.push_str(if self.side == WHITE { " w " } else { " b " });
+let mut c = String::new();
+if (self.castle & 1) != 0 { c.push('K'); }
+if (self.castle & 2) != 0 { c.push('Q'); }
+if (self.castle & 4) != 0 { c.push('k'); }
+if (self.castle & 8) != 0 { c.push('q'); }
+if c.is_empty() { c.push('-'); }
+s.push_str(&c);
+s.push(' ');
+if self.ep == -1 {
+s.push('-');
+} else {
+let ep = self.ep as u8;
+s.push((b'a' + (ep % 8)) as char);
+s.push((b'1' + (ep / 8)) as char);
+}
+s.push_str(" 0 1");
+s
 }
 }

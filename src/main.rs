@@ -5,13 +5,14 @@ mod movegen;
 mod pos;
 mod search;
 mod selfplay;
+mod syzygy;
 mod trainer;
 
 use book::OpeningBook;
 use eval::NnueNet;
 use movegen::MoveList;
 use pos::{Move, Position};
-use search::{Searcher, TTEntry, TT_SIZE};
+use search::{Searcher, TTEntry};
 use std::io::{self, BufRead, Write};
 use std::time::Instant;
 
@@ -62,21 +63,49 @@ fn main() {
 
     let mut pos = Position::startpos();
     let net = NnueNet::load("custom_net.nnue");
-    let book = OpeningBook::load("book.bin");
-    let mut tt = vec![TTEntry::default(); TT_SIZE];
+    let mut book = OpeningBook::load("book.bin");
+    let mut own_book = true;
+    let mut syzygy_enabled = true;
+    let mut tt = vec![TTEntry::default(); 1 << 20];
+
     let stdin = io::stdin();
     let mut stdout = io::stdout();
 
     for line in stdin.lock().lines().flatten() {
         let line = line.trim();
         if line == "uci" {
-            writeln!(stdout, "id name AlphaFish v2.0 Bitboard\nid author You\nuciok").unwrap();
+            writeln!(stdout, "id name AlphaFish v2.0.0 64-Bit NNUE").unwrap();
+            writeln!(stdout, "id author kl12lanl").unwrap();
+            writeln!(stdout, "option name Hash type spin default 16 min 1 max 2048").unwrap();
+            writeln!(stdout, "option name Threads type spin default 1 min 1 max 1").unwrap();
+            writeln!(stdout, "option name OwnBook type check default true").unwrap();
+            writeln!(stdout, "option name BookPath type string default book.bin").unwrap();
+            writeln!(stdout, "option name SyzygyEnabled type check default true").unwrap();
+            writeln!(stdout, "uciok").unwrap();
             stdout.flush().unwrap();
         } else if line == "isready" {
             writeln!(stdout, "readyok").unwrap();
             stdout.flush().unwrap();
         } else if line == "ucinewgame" {
             tt.fill(TTEntry::default());
+        } else if line.starts_with("setoption name ") {
+            let rest = &line[15..];
+            if let Some(v_idx) = rest.find(" value ") {
+                let name = rest[..v_idx].trim().to_lowercase();
+                let val = rest[v_idx + 7..].trim();
+                match name.as_str() {
+                    "hash" => {
+                        if let Ok(mb) = val.parse::<usize>() {
+                            let entries = ((mb.clamp(1, 2048) * 1024 * 1024) / std::mem::size_of::<TTEntry>()).next_power_of_two() >> 1;
+                            tt = vec![TTEntry::default(); entries.max(1024)];
+                        }
+                    }
+                    "ownbook" => { own_book = val.eq_ignore_ascii_case("true"); }
+                    "bookpath" => { book = OpeningBook::load(val); }
+                    "syzygyenabled" => { syzygy_enabled = val.eq_ignore_ascii_case("true"); }
+                    _ => {}
+                }
+            }
         } else if line.starts_with("position") {
             if let Some(f_idx) = line.find("fen ") {
                 let rest = &line[f_idx + 4..];
@@ -104,10 +133,19 @@ fn main() {
                 }
             }
         } else if line.starts_with("go") {
-            if let Some(book_mv) = book.probe(&pos) {
-                writeln!(stdout, "info string book move\nbestmove {}", book_mv).unwrap();
-                stdout.flush().unwrap();
-                continue;
+            if own_book {
+                if let Some(book_mv) = book.probe(&pos) {
+                    writeln!(stdout, "info string book move\nbestmove {}", book_mv).unwrap();
+                    stdout.flush().unwrap();
+                    continue;
+                }
+            }
+            if syzygy_enabled {
+                if let Some(tb_mv) = syzygy::probe_syzygy_online(&pos) {
+                    writeln!(stdout, "info string syzygy 7-men move\nbestmove {}", tb_mv).unwrap();
+                    stdout.flush().unwrap();
+                    continue;
+                }
             }
 
             let (limit_ms, max_nodes) = parse_time(line, pos.side);
