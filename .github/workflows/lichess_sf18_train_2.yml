@@ -1,0 +1,185 @@
+ame: Lichess Top Bots Turbo NNUE Trainer (AVX2 + Multi-Stream)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 3 * * *'
+
+concurrency:
+  group: lichess-sf18-nnue
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  train-from-lichess:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - name: Скачиваем код репозитория
+        uses: actions/checkout@v4
+
+      - name: Устанавливаем Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Компилируем нативный Rust Adam Trainer с AVX2 (target-cpu=native)
+        run: |
+          RUSTFLAGS="-C target-cpu=native" cargo build --release
+          cp target/release/custom_fish_rust ./engine_rust
+
+      - name: Устанавливаем библиотеки Python
+        run: |
+          pip install requests chess
+
+      - name: Многопоточный турбо-сбор партий топ-ботов Lichess и обучение NNUE
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "bot@example.com"
+
+          python3 - << 'EOF'
+          import os, io, json, time, struct, random, subprocess, requests, chess, chess.pgn
+          from concurrent.futures import ThreadPoolExecutor
+
+          TARGET_TOTAL = 100_000_000
+          BATCH_POSITIONS = 500_000
+          MAX_RUNTIME = 4 * 3600
+
+          progress_file = "lichess_50m_progress.txt"
+          processed_total = 0
+          if os.path.exists(progress_file):
+              with open(progress_file, "r") as f:
+                  processed_total = int(f.read().strip() or "0")
+
+          p_map = {chess.PAWN:0, chess.KNIGHT:1, chess.BISHOP:2, chess.ROOK:3, chess.QUEEN:4, chess.KING:5}
+
+          def pack_board(board, cp_stm):
+              fw, fb = [], []
+              for sq, piece in board.piece_map().items():
+                  base = p_map[piece.piece_type] + (0 if piece.color == chess.WHITE else 6)
+                  opp = p_map[piece.piece_type] + (6 if piece.color == chess.WHITE else 0)
+                  fw.append(base * 64 + (sq ^ 56))
+                  fb.append(opp * 64 + sq)
+              us, them = (fw, fb) if board.turn == chess.WHITE else (fb, fw)
+              cnt = len(us)
+              buf = bytearray([cnt]) + struct.pack("<h", max(-3000, min(3000, int(cp_stm))))
+              for u, t in zip(us, them):
+                  buf += struct.pack("<HH", u, t)
+              return buf
+
+          lichess_host = "https://lichess.org"
+
+          def get_strong_online_bots():
+              bots = []
+              try:
+                  with requests.get(f"{lichess_host}/api/bot/online?nb=150", stream=True, timeout=20) as r:
+                      for line in r.iter_lines():
+                          if not line: continue
+                          data = json.loads(line.decode("utf-8"))
+                          perfs = data.get("perfs", {})
+                          max_r = max((v.get("rating", 0) for v in perfs.values() if isinstance(v, dict)), default=0)
+                          if max_r >= 2650 and "odds" not in data["id"] and "dala-" not in data["id"]:
+                              bots.append((data["id"], max_r))
+              except Exception:
+                  pass
+              bots.sort(key=lambda x: -x[1])
+              return [b[0] for b in bots] or ["caissa-x", "raspfish", "arasanx", "weiawaga"]
+
+          def fetch_bot_games(bot):
+              local_buf = bytearray()
+              pos_cnt = 0
+              game_cnt = 0
+              try:
+                  url = f"{lichess_host}/api/games/user/{bot}?max=3000&rated=true&variant=standard&perfType=blitz,rapid,classical&evals=true"
+                  with requests.get(url, headers={"Accept": "application/x-chess-pgn", "User-Agent": "AlphaFish-Turbo/2.0"}, stream=True, timeout=45) as resp:
+                      if resp.status_code != 200:
+                          return local_buf, 0, 0
+                      resp.raw.decode_content = True
+                      pgn_stream = io.TextIOWrapper(resp.raw, encoding="utf-8", errors="ignore")
+                      while pos_cnt < 150_000:
+                          game = chess.pgn.read_game(pgn_stream)
+                          if game is None: break
+                          if game.headers.get("Variant", "Standard") != "Standard": continue
+                          res = game.headers.get("Result", "*")
+                          if res not in ("1-0", "0-1", "1/2-1/2"): continue
+                          wdl_w = 600 if res == "1-0" else (-600 if res == "0-1" else 0)
+                          game_cnt += 1
+
+                          board = game.board()
+                          node = game
+                          ply = 0
+                          while node.variations:
+                              next_node = node.variation(0)
+                              board.push(next_node.move)
+                              node = next_node
+                              ply += 1
+                              if ply >= 8 and not board.is_check():
+                                  ev = node.eval()
+                                  wdl_stm = wdl_w if board.turn == chess.WHITE else -wdl_w
+                                  if ev is not None:
+                                      cp = ev.pov(board.turn).score(mate_score=2000)
+                                      target_cp = int(0.8 * cp + 0.2 * wdl_stm)
+                                  else:
+                                      target_cp = wdl_stm
+                                  local_buf += pack_board(board, target_cp)
+                                  pos_cnt += 1
+              except Exception:
+                  pass
+              return local_buf, pos_cnt, game_cnt
+
+          t0 = time.time()
+          seen_bots = set()
+
+          while time.time() - t0 < MAX_RUNTIME and processed_total < TARGET_TOTAL:
+              candidates = [b for b in get_strong_online_bots() if b not in seen_bots]
+              if len(candidates) < 4:
+                  seen_bots.clear()
+                  candidates = get_strong_online_bots()
+
+              batch_bots = candidates[:4]
+              for b in batch_bots: seen_bots.add(b)
+
+              b_start = time.time()
+              print(f"\n[TURBO STREAM] Параллельно качаю 4 топ-бота: {', '.join(batch_bots)}...", flush=True)
+
+              bin_data = bytearray()
+              total_pos = 0
+              total_games = 0
+
+              with ThreadPoolExecutor(max_workers=4) as ex:
+                  for buf, p_cnt, g_cnt in ex.map(fetch_bot_games, batch_bots):
+                      bin_data += buf
+                      total_pos += p_cnt
+                      total_games += g_cnt
+
+              dt = max(0.1, time.time() - b_start)
+              print(f"[SPEED] Собрано {total_games:,} партий ({total_pos:,} позиций) за {dt:.1f} сек | Скорость: {total_games/dt:.1f} партий/сек ({total_pos/dt:.0f} поз/сек)!", flush=True)
+
+              if total_pos < 10_000:
+                  time.sleep(3)
+                  continue
+
+              with open("train_data.bin", "wb") as f:
+                  f.write(bin_data)
+
+              print(f"[RUST AVX2 ADAM] Обучаю NNUE на {total_pos:,} позициях...", flush=True)
+              subprocess.run(["./engine_rust", "train"], check=True)
+
+              processed_total += total_pos
+              with open(progress_file, "w") as f:
+                  f.write(str(processed_total))
+
+              os.system(f'git add custom_net.nnue {progress_file} && git commit -m "Turbo Lichess NNUE: {processed_total:,} позиций" || true')
+              os.system('git fetch origin main && git merge -s recursive -X ours origin/main -m "Sync" || true && git push')
+          EOF
+
+      - name: Передаем эстафету следующей 4-часовой смене
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          DONE=$(cat lichess_50m_progress.txt 2>/dev/null || echo "0")
+          if [ "$DONE" -lt 100000000 ]; then
+            gh workflow run lichess_sf18_train.yml --ref main
+          fi
