@@ -35,7 +35,7 @@ jobs:
           sudo apt-get install -y stockfish
           pip install requests chess
 
-       - name: Потоковый сбор партий топ-ботов Lichess и обучение NNUE в Rust (цель 50M)
+      - name: Потоковый сбор партий топ-ботов Lichess и обучение NNUE в Rust (цель 50M)
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "bot@example.com"
