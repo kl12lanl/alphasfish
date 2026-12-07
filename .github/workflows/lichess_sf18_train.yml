@@ -41,7 +41,7 @@ jobs:
           git config user.email "bot@example.com"
 
           python3 - << 'EOF'
-          import os, json, time, struct, random, subprocess, requests, chess, chess.pgn, chess.engine
+          import os, io, json, time, struct, random, subprocess, requests, chess, chess.pgn, chess.engine
 
           TARGET_TOTAL = 50_000_000
           BATCH_POSITIONS = 300_000
@@ -87,12 +87,12 @@ jobs:
                           data = json.loads(line.decode("utf-8"))
                           perfs = data.get("perfs", {})
                           max_r = max((v.get("rating", 0) for v in perfs.values() if isinstance(v, dict)), default=0)
-                          if max_r >= 2650:
+                          if max_r >= 2650 and "odds" not in data["id"] and "dala-" not in data["id"]:
                               bots.append((data["id"], max_r))
               except Exception as e:
                   print(f"[WARN] Ошибка списка онлайн-ботов: {e}", flush=True)
               bots.sort(key=lambda x: -x[1])
-              return [b[0] for b in bots] or ["TuroChamp", "LeelaChessOfficial", "Stockfish_17"]
+              return [b[0] for b in bots] or ["caissa-x", "raspfish", "arasanx", "weiawaga"]
 
           t0 = time.time()
           seen_bots = set()
@@ -112,16 +112,18 @@ jobs:
                   seen_bots.add(bot)
                   print(f"[STREAM] Качаю до 2500 партий топ-бота Lichess: {bot} (Набрано в батче: {count:,} / {BATCH_POSITIONS:,})...", flush=True)
                   try:
-                      url = f"{lichess_host}/api/games/user/{bot}?max=2500&rated=true&evals=true"
+                      url = f"{lichess_host}/api/games/user/{bot}?max=2500&rated=true&variant=standard&perfType=blitz,rapid,classical&evals=true"
                       with session.get(url, headers={"Accept": "application/x-chess-pgn"}, stream=True, timeout=40) as resp:
                           if resp.status_code != 200:
                               print(f"  [HTTP {resp.status_code}] Пропускаю {bot}", flush=True)
                               time.sleep(2)
                               continue
-                          lines = (line.decode("utf-8", errors="ignore") for line in resp.iter_lines())
+                          resp.raw.decode_content = True
+                          pgn_stream = io.TextIOWrapper(resp.raw, encoding="utf-8", errors="ignore")
                           while count < BATCH_POSITIONS and (time.time() - t0 < MAX_RUNTIME):
-                              game = chess.pgn.read_game(lines)
+                              game = chess.pgn.read_game(pgn_stream)
                               if game is None: break
+                              if game.headers.get("Variant", "Standard") != "Standard": continue
                               res = game.headers.get("Result", "*")
                               if res not in ("1-0", "0-1", "1/2-1/2"): continue
                               wdl_w = 600 if res == "1-0" else (-600 if res == "0-1" else 0)
