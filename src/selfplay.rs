@@ -79,6 +79,7 @@ fn play_binary_game(net: &NnueNet, tt: &mut Vec<TTEntry>, rng: &mut Rng, max_nod
             tt,
             killers: [[Move::NULL; 2]; 64],
             history: [[0; 64]; 12],
+            eval_stack: [0; 64],
             nodes: 0,
             max_nodes,
             start_time: Instant::now(),
