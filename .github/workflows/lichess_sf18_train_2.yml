@@ -1,4 +1,4 @@
-ame: Lichess Top Bots Turbo NNUE Trainer (AVX2 + Multi-Stream)
+name: Lichess Top Bots Turbo NNUE Trainer (AVX2 + Multi-Stream)
 
 on:
   workflow_dispatch:
