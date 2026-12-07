@@ -20,12 +20,12 @@ jobs:
     steps:
       - name: Скачиваем код репозитория
         uses: actions/checkout@v4
-
       - name: Устанавливаем Python и библиотеки
         run: |
-          sudo apt-get update
-          sudo apt-get install -y stockfish
-          pip install requests chess numpy torch --index-url https://pytorch.org
+       sudo apt-get update
+       sudo apt-get install -y stockfish
+       pip install requests chess numpy
+       pip install torch --index-url https://pytorch.org
 
       - name: Потоковое обучение NNUE на партиях топовых ботов Lichess (цель 50M позиций)
         run: |
