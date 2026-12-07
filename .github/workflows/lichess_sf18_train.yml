@@ -21,26 +21,30 @@ jobs:
       - name: Скачиваем код репозитория
         uses: actions/checkout@v4
 
-      - name: Устанавливаем Python и библиотеки
+      - name: Устанавливаем Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Компилируем нативный Rust Adam Trainer
+        run: |
+          cargo build --release
+          cp target/release/custom_fish_rust ./engine_rust
+
+      - name: Устанавливаем Stockfish и библиотеку chess
         run: |
           sudo apt-get update
           sudo apt-get install -y stockfish
-          pip install requests chess numpy
-          pip install torch --index-url "https://pytorch.org""/whl/cpu"
+          pip install requests chess
 
-      - name: Потоковое обучение NNUE на партиях топовых ботов Lichess (цель 50M позиций)
+      - name: Потоковый сбор партий топ-ботов Lichess и обучение NNUE в Rust (цель 50M)
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "bot@example.com"
 
           python3 - << 'EOF'
-          import os, time, struct, random, requests, chess, chess.pgn, chess.engine
-          import numpy as np
-          import torch
-          import torch.nn as nn
+          import os, time, struct, random, subprocess, requests, chess, chess.pgn, chess.engine
 
           TARGET_TOTAL = 50_000_000
-          BATCH_POSITIONS = 250_000
+          BATCH_POSITIONS = 300_000
           MAX_RUNTIME = 5 * 3600
 
           TOP_BOTS = [
@@ -58,44 +62,22 @@ jobs:
               print(f"[DONE] Цель {TARGET_TOTAL:,} позиций уже достигнута ({processed_total:,})!")
               exit(0)
 
-          class NNUE(nn.Module):
-              def __init__(self):
-                  super().__init__()
-                  self.fc1 = nn.Linear(768, 256)
-                  self.fc2 = nn.Linear(512, 1)
-              def forward(self, u, t):
-                  hu = torch.clamp(self.fc1(u), 0.0, 1.0)
-                  ht = torch.clamp(self.fc1(t), 0.0, 1.0)
-                  return torch.tanh(self.fc2(torch.cat([hu, ht], dim=1)))
-
-          model = NNUE()
-          if os.path.exists("custom_net.nnue") and os.path.getsize("custom_net.nnue") >= (768*256 + 256 + 512)*2 + 4:
-              with open("custom_net.nnue", "rb") as f:
-                  raw = f.read()
-              w1 = np.frombuffer(raw[:768*256*2], dtype=np.int16).reshape(768, 256).T.astype(np.float32) / 127.0
-              b1 = np.frombuffer(raw[768*256*2:(768*256+256)*2], dtype=np.int16).astype(np.float32) / 127.0
-              w2 = np.frombuffer(raw[(768*256+256)*2:(768*256+256+512)*2], dtype=np.int16).reshape(1, 512).astype(np.float32) / 1000.0
-              b2 = struct.unpack("<i", raw[(768*256+256+512)*2:(768*256+256+512)*2+4])[0] / 64000.0
-              with torch.no_grad():
-                  model.fc1.weight.copy_(torch.from_numpy(w1))
-                  model.fc1.bias.copy_(torch.from_numpy(b1))
-                  model.fc2.weight.copy_(torch.from_numpy(w2))
-                  model.fc2.bias.copy_(torch.tensor([b2], dtype=torch.float32))
-              print("[INIT] Загружены текущие веса custom_net.nnue для дообучения!", flush=True)
-
-          opt = torch.optim.Adam(model.parameters(), lr=0.0008)
-          loss_fn = nn.MSELoss()
           sf = chess.engine.SimpleEngine.popen_uci("/usr/games/stockfish")
+          p_map = {chess.PAWN:0, chess.KNIGHT:1, chess.BISHOP:2, chess.ROOK:3, chess.QUEEN:4, chess.KING:5}
 
-          def board_to_idx(board):
-              us, them = [], []
-              p_map = {chess.PAWN:0, chess.KNIGHT:1, chess.BISHOP:2, chess.ROOK:3, chess.QUEEN:4, chess.KING:5}
+          def pack_board(board, cp_stm):
+              fw, fb = [], []
               for sq, piece in board.piece_map().items():
                   base = p_map[piece.piece_type] + (0 if piece.color == chess.WHITE else 6)
                   opp = p_map[piece.piece_type] + (6 if piece.color == chess.WHITE else 0)
-                  us.append(base * 64 + (sq ^ 56))
-                  them.append(opp * 64 + sq)
-              return (us, them) if board.turn == chess.WHITE else (them, us)
+                  fw.append(base * 64 + (sq ^ 56))
+                  fb.append(opp * 64 + sq)
+              us, them = (fw, fb) if board.turn == chess.WHITE else (fb, fw)
+              cnt = len(us)
+              buf = bytearray([cnt]) + struct.pack("<h", max(-3000, min(3000, int(cp_stm))))
+              for u, t in zip(us, them):
+                  buf += struct.pack("<HH", u, t)
+              return buf
 
           t0 = time.time()
           session = requests.Session()
@@ -104,21 +86,22 @@ jobs:
 
           while time.time() - t0 < MAX_RUNTIME and processed_total < TARGET_TOTAL:
               bot = random.choice(TOP_BOTS)
-              print(f"\n[STREAM] Загружаю партии топ-бота Lichess: {bot} (Прогресс: {processed_total:,} / {TARGET_TOTAL:,})...", flush=True)
-              X_u, X_t, Y = [], [], []
+              print(f"\n[STREAM] Качаю партии топ-бота Lichess: {bot} (Прогресс: {processed_total:,} / {TARGET_TOTAL:,})...", flush=True)
+              bin_data = bytearray()
+              count = 0
               try:
-                  url = f"{api_base}{bot}?max=600&rated=true&perfType=blitz,rapid,bullet&evals=true"
+                  url = f"{api_base}{bot}?max=800&rated=true&perfType=blitz,rapid,bullet&evals=true"
                   with session.get(url, stream=True, timeout=30) as resp:
                       if resp.status_code != 200:
                           time.sleep(5)
                           continue
                       lines = (line.decode("utf-8", errors="ignore") for line in resp.iter_lines())
-                      while len(Y) < BATCH_POSITIONS and (time.time() - t0 < MAX_RUNTIME):
+                      while count < BATCH_POSITIONS and (time.time() - t0 < MAX_RUNTIME):
                           game = chess.pgn.read_game(lines)
                           if game is None: break
                           res = game.headers.get("Result", "*")
                           if res not in ("1-0", "0-1", "1/2-1/2"): continue
-                          wdl_white = 1.0 if res == "1-0" else (-1.0 if res == "0-1" else 0.0)
+                          wdl_w = 600 if res == "1-0" else (-600 if res == "0-1" else 0)
 
                           board = game.board()
                           node = game
@@ -128,60 +111,34 @@ jobs:
                               board.push(next_node.move)
                               node = next_node
                               ply += 1
-                              if ply >= 8 and not board.is_check() and random.random() < 0.45:
+                              if ply >= 8 and not board.is_check() and random.random() < 0.5:
                                   ev = node.eval()
                                   if ev is not None:
                                       cp = ev.pov(board.turn).score(mate_score=2000)
-                                      target = 0.75 * np.tanh(cp / 400.0) + 0.25 * (wdl_white if board.turn == chess.WHITE else -wdl_white)
                                   else:
                                       info = sf.analyse(board, chess.engine.Limit(nodes=1200))
                                       cp = info["score"].pov(board.turn).score(mate_score=2000)
-                                      target = 0.75 * np.tanh(cp / 400.0) + 0.25 * (wdl_white if board.turn == chess.WHITE else -wdl_white)
-                                  u, t = board_to_idx(board)
-                                  X_u.append(u); X_t.append(t); Y.append(target)
-                                  if len(Y) >= BATCH_POSITIONS: break
+                                  wdl_stm = wdl_w if board.turn == chess.WHITE else -wdl_w
+                                  blended_cp = int(0.8 * cp + 0.2 * wdl_stm)
+                                  bin_data += pack_board(board, blended_cp)
+                                  count += 1
+                                  if count >= BATCH_POSITIONS: break
               except Exception as e:
                   print(f"[WARN] Сбой потока {bot}: {e}", flush=True)
                   time.sleep(3)
 
-              n = len(Y)
-              if n < 5000:
+              if count < 5000:
                   continue
 
-              print(f"[TRAIN] Обучаю NNUE на {n:,} позициях из партий {bot}...", flush=True)
-              Y_arr = np.array(Y, dtype=np.float32)
-              for ep in range(1, 5):
-                  perm = np.random.permutation(n)
-                  tot_l = 0.0
-                  for s in range(0, n, 1024):
-                      b_idx = perm[s:s+1024]
-                      bu = torch.zeros((len(b_idx), 768))
-                      bt = torch.zeros((len(b_idx), 768))
-                      for row_i, k in enumerate(b_idx):
-                          bu[row_i, X_u[k]] = 1.0
-                          bt[row_i, X_t[k]] = 1.0
-                      by = torch.from_numpy(Y_arr[b_idx]).unsqueeze(1)
-                      opt.zero_grad()
-                      out = model(bu, bt)
-                      loss = loss_fn(out, by)
-                      loss.backward()
-                      opt.step()
-                      tot_l += loss.item()
-                  print(f"  Эпоха {ep}/4 | Loss: {tot_l / max(1, n // 1024):.5f}", flush=True)
+              with open("train_data.bin", "wb") as f:
+                  f.write(bin_data)
 
-              processed_total += n
+              print(f"[RUST ADAM] Обучаю NNUE на {count:,} позициях топ-ботов Lichess...", flush=True)
+              subprocess.run(["./engine_rust", "train"], check=True)
+
+              processed_total += count
               with open(progress_file, "w") as f:
                   f.write(str(processed_total))
-
-              w1 = model.fc1.weight.detach().numpy().T
-              b1 = model.fc1.bias.detach().numpy()
-              w2 = model.fc2.weight.detach().numpy().flatten()
-              b2 = model.fc2.bias.detach().numpy()[0]
-              with open("custom_net.nnue", "wb") as f:
-                  f.write(np.clip(np.round(w1 * 127.0), -32000, 32000).astype(np.int16).tobytes())
-                  f.write(np.clip(np.round(b1 * 127.0), -32000, 32000).astype(np.int16).tobytes())
-                  f.write(np.clip(np.round(w2 * 1000.0), -32000, 32000).astype(np.int16).tobytes())
-                  f.write(struct.pack("<i", int(round(b2 * 64000.0))))
 
               os.system(f'git add custom_net.nnue {progress_file} && git commit -m "Lichess SF18 NNUE: {processed_total:,} / 50,000,000 позиций" || true')
               os.system('git fetch origin main && git merge -s recursive -X ours origin/main -m "Sync" || true && git push')
