@@ -128,19 +128,21 @@ impl NnueNet {
             let opp_p = if p < 6 { p + 6 } else { p - 6 };
             while !bb.is_empty() {
                 let sq = bb.pop_lsb();
-                let off_w = (p * 64 + (sq ^ 56)) * 256;
-                let off_b = (opp_p * 64 + sq) * 256;
+                let w_slice = &self.w1[(p * 64 + (sq ^ 56)) * 256..(p * 64 + (sq ^ 56) + 1) * 256];
+                let b_slice = &self.w1[(opp_p * 64 + sq) * 256..(opp_p * 64 + sq + 1) * 256];
                 for j in 0..256 {
-                    acc_w[j] += self.w1[off_w + j] as i32;
-                    acc_b[j] += self.w1[off_b + j] as i32;
+                    acc_w[j] += w_slice[j] as i32;
+                    acc_b[j] += b_slice[j] as i32;
                 }
             }
         }
         let (us, them) = if pos.side == WHITE { (&acc_w, &acc_b) } else { (&acc_b, &acc_w) };
         let mut sum = self.b2;
+        let w2_u = &self.w2[0..256];
+        let w2_t = &self.w2[256..512];
         for j in 0..256 {
-            sum += us[j].clamp(0, 127) * (self.w2[j] as i32);
-            sum += them[j].clamp(0, 127) * (self.w2[256 + j] as i32);
+            sum += us[j].clamp(0, 127) * (w2_u[j] as i32);
+            sum += them[j].clamp(0, 127) * (w2_t[j] as i32);
         }
         sum / (127 * 64)
     }
@@ -276,12 +278,11 @@ pub fn evaluate(pos: &Position, net: &NnueNet) -> i32 {
         if bp_f != 0 {
             let cnt = bp_f.count_ones() as i32;
             if cnt > 1 { mg += (cnt - 1) * 14; eg += (cnt - 1) * 22; }
-            if (pos.pieces[6].0 & adj) == 0 { mg += 15; eg += 20; }
-        }
-    }
-
-    // Проходные пешки + правило Тарраша (ладья позади проходной)
-    let mut wp = pos.pieces[0];
+if (pos.pieces[6].0 & adj) == 0 { mg += 15; eg += 20; }
+}
+}
+// Проходные пешки + правило Тарраша (ладья позади проходной)
+let mut wp = pos.pieces[0];
 while !wp.is_empty() {
 let s = wp.pop_lsb();
 let (r, f) = (s / 8, s % 8);
