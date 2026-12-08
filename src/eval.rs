@@ -281,7 +281,7 @@ pub fn evaluate(pos: &Position, net: &NnueNet) -> i32 {
     }
 
     // Проходные пешки + правило Тарраша (ладья позади проходной)
-    let mut wp = pos.pieces[0]
+    let mut wp = pos.pieces[0];
 while !wp.is_empty() {
 let s = wp.pop_lsb();
 let (r, f) = (s / 8, s % 8);
