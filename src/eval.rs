@@ -1,318 +1,141 @@
-use crate::bb::see_ge;
-use crate::eval::{evaluate, NnueNet};
+use crate::eval::NnueNet;
 use crate::movegen::MoveList;
-use crate::pos::{Move, Position, NONE};
+use crate::pos::{Move, Position};
+use crate::search::{Searcher, TTEntry, TT_SIZE};
+use std::fs::OpenOptions;
+use std::io::{BufWriter, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::thread;
 use std::time::Instant;
 
-pub const TT_SIZE: usize = 1 << 20;
-
-#[derive(Copy, Clone, Default)]
-pub struct TTEntry {
-    pub key: u64,
-    pub best_move: Move,
-    pub score: i32,
-    pub depth: i8,
-    pub flag: u8,
-}
-
-pub struct Searcher<'a> {
-    pub pos: &'a mut Position,
-    pub net: &'a NnueNet,
-    pub tt: &'a mut Vec<TTEntry>,
-    pub killers: [[Move; 2]; 64],
-    pub history: [[i32; 64]; 12],
-    pub countermoves: [[Move; 64]; 12],
-    pub eval_stack: [i32; 64],
-    pub nodes: u64,
-    pub max_nodes: u64,
-    pub start_time: Instant,
-    pub time_limit_ms: u128,
-    pub stop: bool,
+struct Rng(u64);
+impl Rng {
+    #[inline(always)]
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
 }
 
 #[inline(always)]
-const fn piece_val(p: usize) -> i32 {
-    match p {
-        0 | 6 => 100, 1 | 7 => 320, 2 | 8 => 330,
-        3 | 9 => 500, 4 | 10 => 900, 5 | 11 => 10000, _ => 0,
+fn pack_position(pos: &Position, score_stm: i32, out: &mut Vec<u8>) {
+    let mut fw = [0u16; 32];
+    let mut fb = [0u16; 32];
+    let mut cnt = 0usize;
+
+    for p in 0..12usize {
+        let mut bb = pos.pieces[p];
+        let opp = if p < 6 { p + 6 } else { p - 6 };
+        while !bb.is_empty() && cnt < 32 {
+            let sq = bb.pop_lsb() as u16;
+            fw[cnt] = (p as u16) * 64 + (sq ^ 56);
+            fb[cnt] = (opp as u16) * 64 + sq;
+            cnt += 1;
+        }
+    }
+
+    let (us, them) = if pos.side == 0 { (&fw, &fb) } else { (&fb, &fw) };
+    out.push(cnt as u8);
+    out.extend_from_slice(&(score_stm.clamp(-3000, 3000) as i16).to_le_bytes());
+    for i in 0..cnt {
+        out.extend_from_slice(&us[i].to_le_bytes());
+        out.extend_from_slice(&them[i].to_le_bytes());
     }
 }
 
-impl<'a> Searcher<'a> {
-    #[inline(always)]
-    fn check_limits(&mut self) {
-        if self.max_nodes > 0 && self.nodes >= self.max_nodes {
-            self.stop = true;
-        } else if (self.nodes & 2047) == 0 && self.start_time.elapsed().as_millis() >= self.time_limit_ms {
-            self.stop = true;
-        }
-    }
+fn play_binary_game(net: &NnueNet, tt: &mut Vec<TTEntry>, rng: &mut Rng, max_nodes: u64, buf: &mut Vec<u8>) -> usize {
+    let mut pos = Position::startpos();
+    tt.fill(TTEntry::default());
+    let empty_hist = [[0i32; 64]; 12];
+    let mut list = MoveList::new();
+    let mut legal = [Move::NULL; 256];
 
-    pub fn quiescence(&mut self, mut alpha: i32, beta: i32, ply: usize) -> i32 {
-        self.nodes += 1;
-        self.check_limits();
-        if self.stop { return alpha; }
-
-        let stand_pat = evaluate(self.pos, self.net);
-        if stand_pat >= beta { return beta; }
-        if stand_pat > alpha { alpha = stand_pat; }
-        if ply >= 62 { return stand_pat; }
-
-        let mut list = MoveList::new();
-        self.pos.generate_moves(&mut list, true, Move::NULL, Move::NULL, Move::NULL, &self.history);
-        let us = self.pos.side;
-
+    for _ in 0..6 {
+        pos.generate_moves(&mut list, false, Move::NULL, Move::NULL, Move::NULL, &empty_hist);
+        let mut l_cnt = 0;
         for i in 0..list.len {
-            let m = list.pick_best(i);
-            let cap_val = piece_val(self.pos.board[m.to()] as usize);
-
-            if m.promo() == 0 && stand_pat + cap_val + 180 < alpha { continue; }
-            if m.promo() == 0 && !see_ge(self.pos, m, 0) { continue; }
-
-            let u = self.pos.make_move(m);
-            if self.pos.in_check(us) {
-                self.pos.unmake_move(m, u);
-                continue;
+            let m = list.list[i].mv;
+            let u = pos.make_move(m);
+            if !pos.in_check(pos.side ^ 1) {
+                legal[l_cnt] = m;
+                l_cnt += 1;
             }
-            let sc = -self.quiescence(-beta, -alpha, ply + 1);
-            self.pos.unmake_move(m, u);
-
-            if self.stop { return alpha; }
-            if sc >= beta { return beta; }
-            if sc > alpha { alpha = sc; }
+            pos.unmake_move(m, u);
         }
-        alpha
+        if l_cnt == 0 { return 0; }
+        pos.make_move(legal[(rng.next() as usize) % l_cnt]);
     }
 
-    pub fn alphabeta(&mut self, mut depth: i32, mut alpha: i32, beta: i32, ply: usize, allow_null: bool, excluded: Move, prev_p: usize, prev_to: usize) -> i32 {
-        if ply > 0 && self.pos.is_repetition() { return 0; }
+    let mut samples = 0;
+    for ply in 0..160 {
+        if pos.is_repetition() { break; }
 
-        let us = self.pos.side;
-        let in_chk = self.pos.in_check(us);
-        if in_chk && ply < 40 { depth += 1; }
-        if depth <= 0 || ply >= 62 { return self.quiescence(alpha, beta, ply); }
-
-        self.nodes += 1;
-        self.check_limits();
-        if self.stop { return alpha; }
-
-        let tt_idx = (self.pos.hash as usize) & (TT_SIZE - 1);
-        let entry = self.tt[tt_idx];
-        let mut tt_move = Move::NULL;
-
-        if excluded == Move::NULL && entry.key == self.pos.hash && entry.flag != 0 {
-            tt_move = entry.best_move;
-            if (entry.depth as i32) >= depth && ply > 0 {
-                if entry.flag == 1 { return entry.score; }
-                if entry.flag == 2 && entry.score <= alpha { return alpha; }
-                if entry.flag == 3 && entry.score >= beta { return beta; }
-            }
-        }
-
-        if excluded == Move::NULL && tt_move == Move::NULL && depth >= 4 && !in_chk {
-            depth -= 1;
-        }
-
-        let static_eval = if !in_chk { evaluate(self.pos, self.net) } else { 0 };
-        if ply < 64 { self.eval_stack[ply] = static_eval; }
-
-        if excluded == Move::NULL && !in_chk && ply > 0 && depth <= 3 && beta.abs() < 80000 && static_eval - 115 * depth >= beta {
-            return static_eval;
-        }
-
-        if excluded == Move::NULL && allow_null && !in_chk && depth >= 3 && ply > 0 && static_eval >= beta {
-            let old_ep = self.pos.ep;
-            if old_ep != -1 { self.pos.hash ^= crate::pos::ZOBRIST.ep[old_ep as usize]; self.pos.ep = -1; }
-            self.pos.side ^= 1;
-            self.pos.hash ^= crate::pos::ZOBRIST.side;
-
-            let null_sc = -self.alphabeta(depth - 3, -beta, -beta + 1, ply + 1, false, Move::NULL, 12, 0);
-
-            self.pos.side ^= 1;
-            self.pos.hash ^= crate::pos::ZOBRIST.side;
-            if old_ep != -1 { self.pos.ep = old_ep; self.pos.hash ^= crate::pos::ZOBRIST.ep[old_ep as usize]; }
-
-            if self.stop { return alpha; }
-            if null_sc >= beta { return beta; }
-        }
-
-        let mut list = MoveList::new();
-        let k1 = if ply < 64 { self.killers[ply][0] } else { Move::NULL };
-        let k2 = if ply < 64 {
-            if self.killers[ply][1] != Move::NULL {
-                self.killers[ply][1]
-            } else if prev_p < 12 {
-                self.countermoves[prev_p][prev_to]
-            } else {
-                Move::NULL
-            }
-        } else {
-            Move::NULL
+        let mut searcher = Searcher {
+            pos: &mut pos,
+            net,
+            tt,
+            killers: [[Move::NULL; 2]; 64],
+            history: [[0; 64]; 12],
+            countermoves: [[Move::NULL; 64]; 12],
+            eval_stack: [0; 64],
+            nodes: 0,
+            max_nodes,
+            start_time: Instant::now(),
+            time_limit_ms: 200,
+            stop: false,
         };
-        self.pos.generate_moves(&mut list, false, tt_move, k1, k2, &self.history);
 
-        let orig_alpha = alpha;
-        let mut legal = 0;
-        let mut best_sc = -100000;
-        let mut best_mv = Move::NULL;
-        let can_futility = !in_chk && ply > 0 && depth <= 2 && alpha.abs() < 80000 && (static_eval + 180 * depth < alpha);
+        let (best_mv, score, _) = searcher.search_root(6);
+        if best_mv == Move::NULL { break; }
 
-        for i in 0..list.len {
-            let m = list.pick_best(i);
-            if m == excluded { continue; }
-
-            let is_cap = self.pos.board[m.to()] != NONE || m.flag() == 2;
-            let moved_p = self.pos.board[m.from()] as usize;
-            let to_sq = m.to();
-            let to_r = to_sq / 8;
-
-            if can_futility && legal > 0 && !is_cap && m.promo() == 0 { continue; }
-            if !in_chk && ply > 0 && depth <= 3 && legal > 0 && is_cap && m.promo() == 0 {
-                if !see_ge(self.pos, m, -90 * depth) { continue; }
-            }
-
-            let mut ext = if (moved_p == 0 && to_r == 6) || (moved_p == 6 && to_r == 1) { 1 } else { 0 };
-
-            if ply > 0 && depth >= 7 && m == tt_move && excluded == Move::NULL
-                && (entry.depth as i32) >= depth - 3 && (entry.flag == 1 || entry.flag == 3) && entry.score.abs() < 80000
-            {
-                let sing_beta = entry.score - depth * 2;
-                let sing_sc = self.alphabeta((depth - 1) / 2, sing_beta - 1, sing_beta, ply, false, m, prev_p, prev_to);
-                if sing_sc < sing_beta {
-                    ext = 1;
-                }
-            }
-
-            let next_depth = depth - 1 + ext;
-
-            let u = self.pos.make_move(m);
-            if self.pos.in_check(us) {
-                self.pos.unmake_move(m, u);
-                continue;
-            }
-            legal += 1;
-
-            let mut sc;
-            if legal >= 4 && depth >= 3 && !in_chk && !is_cap && m.promo() == 0 && ext == 0 {
-                let r = if legal >= 10 && depth >= 4 { 3 } else { 2 };
-                sc = -self.alphabeta(depth - r, -alpha - 1, -alpha, ply + 1, true, Move::NULL, moved_p, to_sq);
-                if sc > alpha && !self.stop {
-                    sc = -self.alphabeta(next_depth, -beta, -alpha, ply + 1, true, Move::NULL, moved_p, to_sq);
-                }
-            } else if legal == 1 {
-                sc = -self.alphabeta(next_depth, -beta, -alpha, ply + 1, true, Move::NULL, moved_p, to_sq);
-            } else {
-                sc = -self.alphabeta(next_depth, -alpha - 1, -alpha, ply + 1, true, Move::NULL, moved_p, to_sq);
-                if sc > alpha && sc < beta && !self.stop {
-                    sc = -self.alphabeta(next_depth, -beta, -alpha, ply + 1, true, Move::NULL, moved_p, to_sq);
-                }
-            }
-
-            self.pos.unmake_move(m, u);
-            if self.stop { return best_sc; }
-
-            if sc > best_sc {
-                best_sc = sc;
-                best_mv = m;
-                if sc > alpha {
-                    alpha = sc;
-                    if alpha >= beta {
-                        if !is_cap && ply < 64 {
-                            self.killers[ply][1] = self.killers[ply][0];
-                            self.killers[ply][0] = m;
-                            if prev_p < 12 {
-                                self.countermoves[prev_p][prev_to] = m;
-                            }
-                            let bonus = depth * depth * 16;
-                            let h = &mut self.history[moved_p][to_sq];
-                            *h += bonus - (*h * bonus.abs()) / 16384;
-                        }
-                        break;
-                    }
-                }
-            }
+        if ply >= 2 && !pos.in_check(pos.side) && score.abs() < 2500 {
+            pack_position(&pos, score, buf);
+            samples += 1;
         }
+        pos.make_move(best_mv);
+    }
+    samples
+}
 
-        if legal == 0 {
-            if excluded != Move::NULL { return alpha; }
-            return if in_chk { -90000 - depth } else { 0 };
-        }
+pub fn run_native_selfplay(total_games: usize, threads: usize, out_bin: &str) {
+    let t0 = Instant::now();
+    let per_thread = total_games / threads;
+    let counter = Arc::new(AtomicUsize::new(0));
+    let mut handles = Vec::new();
 
-        if excluded == Move::NULL {
-            let flag = if best_sc <= orig_alpha { 2 } else if best_sc >= beta { 3 } else { 1 };
-            self.tt[tt_idx] = TTEntry { key: self.pos.hash, best_move: best_mv, score: best_sc, depth: depth as i8, flag };
-        }
-        best_sc
+    println!("[64-bit Binary Self-Play] Генерирую {} партий в {} потоках...", total_games, threads);
+
+    for tid in 0..threads {
+        let cnt = Arc::clone(&counter);
+        handles.push(thread::spawn(move || {
+            let net = NnueNet::load("custom_net.nnue");
+            let mut tt = vec![TTEntry::default(); TT_SIZE];
+            let mut rng = Rng(0x9E3779B97F4A7C15u64 ^ ((tid as u64 + 1) * 7919));
+            let mut local_buf = Vec::with_capacity(per_thread * 2500);
+            let mut total_pos = 0;
+
+            for _ in 0..per_thread {
+                total_pos += play_binary_game(&net, &mut tt, &mut rng, 1500, &mut local_buf);
+                let done = cnt.fetch_add(1, Ordering::Relaxed) + 1;
+                if done % 2500 == 0 {
+                    println!("  [Прогресс] Партий: {}/{} | Скорость: {:.1} партий/сек", done, total_games, done as f64 / t0.elapsed().as_secs_f64());
+                }
+            }
+            (local_buf, total_pos)
+        }));
     }
 
-    pub fn search_root(&mut self, max_depth: i32) -> (Move, i32, i32) {
-        let mut list = MoveList::new();
-        self.pos.generate_moves(&mut list, false, Move::NULL, Move::NULL, Move::NULL, &self.history);
-        let mut root_moves = [Move::NULL; 256];
-        let mut root_len = 0;
-
-        for i in 0..list.len {
-            let m = list.pick_best(i);
-            let u = self.pos.make_move(m);
-            if !self.pos.in_check(self.pos.side ^ 1) {
-                root_moves[root_len] = m;
-                root_len += 1;
-            }
-            self.pos.unmake_move(m, u);
-        }
-
-        if root_len == 0 { return (Move::NULL, 0, 0); }
-
-let mut best_move = root_moves[0];
-let mut best_score = 0;
-let mut reached = 1;
-for d in 1..=max_depth {
-let mut delta = 55;
-let mut alpha = if d >= 4 { (best_score - delta).max(-100000) } else { -100000 };
-let mut beta = if d >= 4 { (best_score + delta).min(100000) } else { 100000 };
-loop {
-let mut cur_a = alpha;
-let mut cur_best = root_moves[0];
-let mut best_idx = 0;
-for idx in 0..root_len {
-let m = root_moves[idx];
-let moved_p = self.pos.board[m.from()] as usize;
-let to_sq = m.to();
-let u = self.pos.make_move(m);
-let sc = if idx == 0 {
--self.alphabeta(d - 1, -beta, -cur_a, 1, true, Move::NULL, moved_p, to_sq)
-} else {
-let mut s = -self.alphabeta(d - 1, -cur_a - 1, -cur_a, 1, true, Move::NULL, moved_p, to_sq);
-if s > cur_a && s < beta && !self.stop {
-s = -self.alphabeta(d - 1, -beta, -cur_a, 1, true, Move::NULL, moved_p, to_sq);
-}
-s
-};
-self.pos.unmake_move(m, u);
-if self.stop { break; }
-if sc > cur_a {
-cur_a = sc;
-cur_best = m;
-best_idx = idx;
-}
-}
-if self.stop { break; }
-if cur_a <= alpha {
-alpha = (alpha - delta).max(-100000);
-delta *= 2;
-} else if cur_a >= beta {
-beta = (beta + delta).min(100000);
-delta *= 2;
-} else {
-best_move = cur_best;
-best_score = cur_a;
-reached = d;
-if best_idx > 0 { root_moves.swap(0, best_idx); }
-break;
-}
-}
-if self.stop { break; }
-}
-(best_move, best_score, reached)
-}
+    let file = OpenOptions::new().create(true).truncate(true).write(true).open(out_bin).unwrap();
+    let mut writer = BufWriter::new(file);
+    let mut all_pos = 0;
+    for h in handles {
+        let (buf, pos) = h.join().unwrap();
+        writer.write_all(&buf).unwrap();
+        all_pos += pos;
+    }
+    writer.flush().unwrap();
+    println!("[ГОТОВО!] {} партий ({} позиций) за {:.1} сек!", total_games, all_pos, t0.elapsed().as_secs_f64());
 }
