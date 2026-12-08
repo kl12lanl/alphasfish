@@ -1,141 +1,323 @@
-use crate::eval::NnueNet;
-use crate::movegen::MoveList;
-use crate::pos::{Move, Position};
-use crate::search::{Searcher, TTEntry, TT_SIZE};
-use std::fs::OpenOptions;
-use std::io::{BufWriter, Write};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::thread;
-use std::time::Instant;
+use crate::bb::{bishop_attacks, queen_attacks, rook_attacks, TABLES};
+use crate::pos::{Position, WHITE};
+use std::fs;
 
-struct Rng(u64);
-impl Rng {
-    #[inline(always)]
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
+const PAWN_PST: [i32; 64] = [
+     0,  0,  0,  0,  0,  0,  0,  0,
+     5, 10, 10,-20,-20, 10, 10,  5,
+     5, -5,-10,  0,  0,-10, -5,  5,
+     0,  0,  0, 20, 20,  0,  0,  0,
+     5,  5, 10, 25, 25, 10,  5,  5,
+    10, 10, 20, 30, 30, 20, 10, 10,
+    50, 50, 50, 50, 50, 50, 50, 50,
+     0,  0,  0,  0,  0,  0,  0,  0,
+];
+
+const KNIGHT_PST: [i32; 64] = [
+   -50,-40,-30,-30,-30,-30,-40,-50,
+   -40,-20,  0,  5,  5,  0,-20,-40,
+   -30,  5, 10, 15, 15, 10,  5,-30,
+   -30,  0, 15, 20, 20, 15,  0,-30,
+   -30,  5, 15, 20, 20, 15,  5,-30,
+   -30,  0, 10, 15, 15, 10,  0,-30,
+   -40,-20,  0,  0,  0,  0,-20,-40,
+   -50,-40,-30,-30,-30,-30,-40,-50,
+];
+
+const BISHOP_PST: [i32; 64] = [
+   -20,-10,-10,-10,-10,-10,-10,-20,
+   -10,  5,  0,  0,  0,  0,  5,-10,
+   -10, 10, 10, 10, 10, 10, 10,-10,
+   -10,  0, 10, 10, 10, 10,  0,-10,
+   -10,  5,  5, 10, 10,  5,  5,-10,
+   -10,  0,  5, 10, 10,  5,  0,-10,
+   -10,  0,  0,  0,  0,  0,  0,-10,
+   -20,-10,-10,-10,-10,-10,-10,-20,
+];
+
+const ROOK_PST: [i32; 64] = [
+     0,  0,  0,  5,  5,  0,  0,  0,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+    -5,  0,  0,  0,  0,  0,  0, -5,
+     5, 15, 15, 15, 15, 15, 15,  5,
+     0,  0,  0,  0,  0,  0,  0,  0,
+];
+
+const QUEEN_PST: [i32; 64] = [
+   -20,-10,-10, -5, -5,-10,-10,-20,
+   -10,  0,  5,  0,  0,  0,  0,-10,
+   -10,  5,  5,  5,  5,  5,  0,-10,
+     0,  0,  5,  5,  5,  5,  0, -5,
+    -5,  0,  5,  5,  5,  5,  0, -5,
+   -10,  0,  5,  5,  5,  5,  0,-10,
+   -10,  0,  0,  0,  0,  0,  0,-10,
+   -20,-10,-10, -5, -5,-10,-10,-20,
+];
+
+const KING_MG_PST: [i32; 64] = [
+    20, 35, 10,  0,  0, 10, 35, 20,
+    20, 20,  0,  0,  0,  0, 20, 20,
+   -10,-20,-20,-20,-20,-20,-20,-10,
+   -20,-30,-30,-40,-40,-30,-30,-20,
+   -30,-40,-40,-50,-50,-40,-40,-30,
+   -30,-40,-40,-50,-50,-40,-40,-30,
+   -30,-40,-40,-50,-50,-40,-40,-30,
+   -30,-40,-40,-50,-50,-40,-40,-30,
+];
+
+const KING_EG_PST: [i32; 64] = [
+   -50,-30,-30,-30,-30,-30,-30,-50,
+   -30,-30,  0,  0,  0,  0,-30,-30,
+   -30,-10, 20, 30, 30, 20,-10,-30,
+   -30,-10, 30, 40, 40, 30,-10,-30,
+   -30,-10, 30, 40, 40, 30,-10,-30,
+   -30,-10, 20, 30, 30, 20,-10,-30,
+   -30,-20,-10,  0,  0,-10,-20,-30,
+   -50,-40,-30,-20,-20,-30,-40,-50,
+];
+
+const FILE_MASKS: [u64; 8] = [
+    0x0101010101010101, 0x0202020202020202, 0x0404040404040404, 0x0808080808080808,
+    0x1010101010101010, 0x2020202020202020, 0x4040404040404040, 0x8080808080808080,
+];
+
+pub struct NnueNet {
+    pub w1: Vec<i16>,
+    pub b1: Vec<i16>,
+    pub w2: Vec<i16>,
+    pub b2: i32,
+    pub loaded: bool,
 }
 
-#[inline(always)]
-fn pack_position(pos: &Position, score_stm: i32, out: &mut Vec<u8>) {
-    let mut fw = [0u16; 32];
-    let mut fb = [0u16; 32];
-    let mut cnt = 0usize;
-
-    for p in 0..12usize {
-        let mut bb = pos.pieces[p];
-        let opp = if p < 6 { p + 6 } else { p - 6 };
-        while !bb.is_empty() && cnt < 32 {
-            let sq = bb.pop_lsb() as u16;
-            fw[cnt] = (p as u16) * 64 + (sq ^ 56);
-            fb[cnt] = (opp as u16) * 64 + sq;
-            cnt += 1;
-        }
-    }
-
-    let (us, them) = if pos.side == 0 { (&fw, &fb) } else { (&fb, &fw) };
-    out.push(cnt as u8);
-    out.extend_from_slice(&(score_stm.clamp(-3000, 3000) as i16).to_le_bytes());
-    for i in 0..cnt {
-        out.extend_from_slice(&us[i].to_le_bytes());
-        out.extend_from_slice(&them[i].to_le_bytes());
-    }
-}
-
-fn play_binary_game(net: &NnueNet, tt: &mut Vec<TTEntry>, rng: &mut Rng, max_nodes: u64, buf: &mut Vec<u8>) -> usize {
-    let mut pos = Position::startpos();
-    tt.fill(TTEntry::default());
-    let empty_hist = [[0i32; 64]; 12];
-    let mut list = MoveList::new();
-    let mut legal = [Move::NULL; 256];
-
-    for _ in 0..6 {
-        pos.generate_moves(&mut list, false, Move::NULL, Move::NULL, Move::NULL, &empty_hist);
-        let mut l_cnt = 0;
-        for i in 0..list.len {
-            let m = list.list[i].mv;
-            let u = pos.make_move(m);
-            if !pos.in_check(pos.side ^ 1) {
-                legal[l_cnt] = m;
-                l_cnt += 1;
+impl NnueNet {
+    pub fn load(path: &str) -> Self {
+        if let Ok(bytes) = fs::read(path) {
+            if bytes.len() >= (768 * 256 + 256 + 512) * 2 + 4 {
+                let mut off = 0;
+                let mut read_i16 = |cnt: usize| -> Vec<i16> {
+                    let mut v = Vec::with_capacity(cnt);
+                    for _ in 0..cnt {
+                        v.push(i16::from_le_bytes([bytes[off], bytes[off + 1]]));
+                        off += 2;
+                    }
+                    v
+                };
+                let w1 = read_i16(768 * 256);
+                let b1 = read_i16(256);
+                let w2 = read_i16(512);
+                let b2 = i32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]);
+                return Self { w1, b1, w2, b2, loaded: true };
             }
-            pos.unmake_move(m, u);
         }
-        if l_cnt == 0 { return 0; }
-        pos.make_move(legal[(rng.next() as usize) % l_cnt]);
+        Self { w1: Vec::new(), b1: Vec::new(), w2: Vec::new(), b2: 0, loaded: false }
     }
 
-    let mut samples = 0;
-    for ply in 0..160 {
-        if pos.is_repetition() { break; }
-
-        let mut searcher = Searcher {
-            pos: &mut pos,
-            net,
-            tt,
-            killers: [[Move::NULL; 2]; 64],
-            history: [[0; 64]; 12],
-            countermoves: [[Move::NULL; 64]; 12],
-            eval_stack: [0; 64],
-            nodes: 0,
-            max_nodes,
-            start_time: Instant::now(),
-            time_limit_ms: 200,
-            stop: false,
-        };
-
-        let (best_mv, score, _) = searcher.search_root(6);
-        if best_mv == Move::NULL { break; }
-
-        if ply >= 2 && !pos.in_check(pos.side) && score.abs() < 2500 {
-            pack_position(&pos, score, buf);
-            samples += 1;
+    pub fn eval(&self, pos: &Position) -> i32 {
+        if !self.loaded { return 0; }
+        let mut acc_w = [0i32; 256];
+        let mut acc_b = [0i32; 256];
+        for i in 0..256 {
+            acc_w[i] = self.b1[i] as i32;
+            acc_b[i] = self.b1[i] as i32;
         }
-        pos.make_move(best_mv);
-    }
-    samples
-}
-
-pub fn run_native_selfplay(total_games: usize, threads: usize, out_bin: &str) {
-    let t0 = Instant::now();
-    let per_thread = total_games / threads;
-    let counter = Arc::new(AtomicUsize::new(0));
-    let mut handles = Vec::new();
-
-    println!("[64-bit Binary Self-Play] Генерирую {} партий в {} потоках...", total_games, threads);
-
-    for tid in 0..threads {
-        let cnt = Arc::clone(&counter);
-        handles.push(thread::spawn(move || {
-            let net = NnueNet::load("custom_net.nnue");
-            let mut tt = vec![TTEntry::default(); TT_SIZE];
-            let mut rng = Rng(0x9E3779B97F4A7C15u64 ^ ((tid as u64 + 1) * 7919));
-            let mut local_buf = Vec::with_capacity(per_thread * 2500);
-            let mut total_pos = 0;
-
-            for _ in 0..per_thread {
-                total_pos += play_binary_game(&net, &mut tt, &mut rng, 1500, &mut local_buf);
-                let done = cnt.fetch_add(1, Ordering::Relaxed) + 1;
-                if done % 2500 == 0 {
-                    println!("  [Прогресс] Партий: {}/{} | Скорость: {:.1} партий/сек", done, total_games, done as f64 / t0.elapsed().as_secs_f64());
+        for p in 0..12usize {
+            let mut bb = pos.pieces[p];
+            let opp_p = if p < 6 { p + 6 } else { p - 6 };
+            while !bb.is_empty() {
+                let sq = bb.pop_lsb();
+                let w_slice = &self.w1[(p * 64 + (sq ^ 56)) * 256..(p * 64 + (sq ^ 56) + 1) * 256];
+                let b_slice = &self.w1[(opp_p * 64 + sq) * 256..(opp_p * 64 + sq + 1) * 256];
+                for j in 0..256 {
+                    acc_w[j] += w_slice[j] as i32;
+                    acc_b[j] += b_slice[j] as i32;
                 }
             }
-            (local_buf, total_pos)
-        }));
+        }
+        let (us, them) = if pos.side == WHITE { (&acc_w, &acc_b) } else { (&acc_b, &acc_w) };
+        let mut sum = self.b2;
+        let w2_u = &self.w2[0..256];
+        let w2_t = &self.w2[256..512];
+        for j in 0..256 {
+            sum += us[j].clamp(0, 127) * (w2_u[j] as i32);
+            sum += them[j].clamp(0, 127) * (w2_t[j] as i32);
+        }
+        sum / (127 * 64)
+    }
+}
+
+pub fn evaluate(pos: &Position, net: &NnueNet) -> i32 {
+    let mut mg = 0;
+    let mut eg = 0;
+    let mut phase = 0;
+    let occ = pos.occ[2];
+    let not_w = !pos.occ[0];
+    let not_b = !pos.occ[1];
+
+    let wk = pos.pieces[5].lsb();
+    let bk = pos.pieces[11].lsb();
+    let w_king_zone = TABLES.king[wk].0;
+    let b_king_zone = TABLES.king[bk].0;
+    let mut w_att_units = 0;
+    let mut b_att_units = 0;
+
+    let mut bb = pos.pieces[0];
+    while !bb.is_empty() { let s = bb.pop_lsb(); mg += 100 + PAWN_PST[s]; eg += 115 + PAWN_PST[s]; }
+    bb = pos.pieces[1];
+    while !bb.is_empty() {
+        let s = bb.pop_lsb();
+        let att = TABLES.knight[s];
+        if (att.0 & b_king_zone) != 0 { w_att_units += 2; }
+        mg += 320 + KNIGHT_PST[s]; eg += 310 + KNIGHT_PST[s]; phase += 1;
+    }
+    bb = pos.pieces[2];
+    if bb.count() >= 2 { mg += 35; eg += 50; }
+    while !bb.is_empty() {
+        let s = bb.pop_lsb();
+        let att = bishop_attacks(s, occ);
+        if (att.0 & b_king_zone) != 0 { w_att_units += 2; }
+        let mob = ((att & not_w).count() as i32 - 6) * 4;
+        mg += 330 + BISHOP_PST[s] + mob; eg += 335 + BISHOP_PST[s] + mob; phase += 1;
+    }
+    bb = pos.pieces[3];
+    while !bb.is_empty() {
+        let s = bb.pop_lsb();
+        let f = s % 8;
+        let att = rook_attacks(s, occ);
+        if (att.0 & b_king_zone) != 0 { w_att_units += 3; }
+        let mob = ((att & not_w).count() as i32 - 7) * 3;
+        let open = if (pos.pieces[0].0 & FILE_MASKS[f]) == 0 {
+            if (pos.pieces[6].0 & FILE_MASKS[f]) == 0 { 22 } else { 12 }
+        } else { 0 };
+        mg += 500 + ROOK_PST[s] + mob + open; eg += 525 + ROOK_PST[s] + mob + open; phase += 2;
+    }
+    bb = pos.pieces[4];
+    while !bb.is_empty() {
+        let s = bb.pop_lsb();
+        let att = queen_attacks(s, occ);
+        if (att.0 & b_king_zone) != 0 { w_att_units += 5; }
+        mg += 900 + QUEEN_PST[s]; eg += 930 + QUEEN_PST[s]; phase += 4;
+    }
+    mg += KING_MG_PST[wk]; eg += KING_EG_PST[wk];
+
+    bb = pos.pieces[6];
+    while !bb.is_empty() { let s = bb.pop_lsb(); mg -= 100 + PAWN_PST[s ^ 56]; eg -= 115 + PAWN_PST[s ^ 56]; }
+    bb = pos.pieces[7];
+    while !bb.is_empty() {
+        let s = bb.pop_lsb();
+        let att = TABLES.knight[s];
+        if (att.0 & w_king_zone) != 0 { b_att_units += 2; }
+        mg -= 320 + KNIGHT_PST[s ^ 56]; eg -= 310 + KNIGHT_PST[s ^ 56]; phase += 1;
+    }
+    bb = pos.pieces[8];
+    if bb.count() >= 2 { mg -= 35; eg -= 50; }
+    while !bb.is_empty() {
+        let s = bb.pop_lsb();
+        let att = bishop_attacks(s, occ);
+        if (att.0 & w_king_zone) != 0 { b_att_units += 2; }
+        let mob = ((att & not_b).count() as i32 - 6) * 4;
+        mg -= 330 + BISHOP_PST[s ^ 56] + mob; eg -= 335 + BISHOP_PST[s ^ 56] + mob; phase += 1;
+    }
+    bb = pos.pieces[9];
+    while !bb.is_empty() {
+        let s = bb.pop_lsb();
+        let f = s % 8;
+        let att = rook_attacks(s, occ);
+        if (att.0 & w_king_zone) != 0 { b_att_units += 3; }
+        let mob = ((att & not_b).count() as i32 - 7) * 3;
+        let open = if (pos.pieces[6].0 & FILE_MASKS[f]) == 0 {
+            if (pos.pieces[0].0 & FILE_MASKS[f]) == 0 { 22 } else { 12 }
+        } else { 0 };
+        mg -= 500 + ROOK_PST[s ^ 56] + mob + open; eg -= 525 + ROOK_PST[s ^ 56] + mob + open; phase += 2;
+    }
+    bb = pos.pieces[10];
+    while !bb.is_empty() {
+        let s = bb.pop_lsb();
+        let att = queen_attacks(s, occ);
+        if (att.0 & w_king_zone) != 0 { b_att_units += 5; }
+        mg -= 900 + QUEEN_PST[s ^ 56]; eg -= 930 + QUEEN_PST[s ^ 56]; phase += 4;
+    }
+    mg -= KING_MG_PST[bk ^ 56]; eg -= KING_EG_PST[bk ^ 56];
+
+    let (wkf, wkr) = (wk % 8, wk / 8);
+    if wkr <= 1 {
+        for df in -1i32..=1 {
+            let nf = wkf as i32 + df;
+            if (0..8).contains(&nf) && (pos.pieces[0].0 & FILE_MASKS[nf as usize] & 0x0000000000FFFF00) == 0 {
+                mg -= 22;
+            }
+        }
+    }
+    let (bkf, bkr) = (bk % 8, bk / 8);
+    if bkr >= 6 {
+        for df in -1i32..=1 {
+            let nf = bkf as i32 + df;
+            if (0..8).contains(&nf) && (pos.pieces[6].0 & FILE_MASKS[nf as usize] & 0x00FFFF0000000000) == 0 {
+                mg += 22;
+            }
+        }
+    }
+    mg += (w_att_units * w_att_units * 3).min(220);
+    mg -= (b_att_units * b_att_units * 3).min(220);
+
+    for f in 0..8usize {
+        let wp_f = pos.pieces[0].0 & FILE_MASKS[f];
+        let bp_f = pos.pieces[6].0 & FILE_MASKS[f];
+        let mut adj = 0u64;
+        if f > 0 { adj |= FILE_MASKS[f - 1]; }
+        if f < 7 { adj |= FILE_MASKS[f + 1]; }
+
+        if wp_f != 0 {
+            let cnt = wp_f.count_ones() as i32;
+            if cnt > 1 { mg -= (cnt - 1) * 14; eg -= (cnt - 1) * 22; }
+            if (pos.pieces[0].0 & adj) == 0 { mg -= 15; eg -= 20; }
+        }
+        if bp_f != 0 {
+            let cnt = bp_f.count_ones() as i32;
+            if cnt > 1 { mg += (cnt - 1) * 14; eg += (cnt - 1) * 22; }
+            if (pos.pieces[6].0 & adj) == 0 { mg += 15; eg += 20; }
+        }
     }
 
-    let file = OpenOptions::new().create(true).truncate(true).write(true).open(out_bin).unwrap();
-    let mut writer = BufWriter::new(file);
-    let mut all_pos = 0;
-    for h in handles {
-        let (buf, pos) = h.join().unwrap();
-        writer.write_all(&buf).unwrap();
-        all_pos += pos;
-    }
-    writer.flush().unwrap();
-    println!("[ГОТОВО!] {} партий ({} позиций) за {:.1} сек!", total_games, all_pos, t0.elapsed().as_secs_f64());
+let mut wp = pos.pieces[0];
+while !wp.is_empty() {
+let s = wp.pop_lsb();
+let (r, f) = (s / 8, s % 8);
+let mut span = FILE_MASKS[f];
+if f > 0 { span |= FILE_MASKS[f - 1]; }
+if f < 7 { span |= FILE_MASKS[f + 1]; }
+if (pos.pieces[6].0 & span & (!0u64 << ((r + 1) * 8))) == 0 {
+let pb = (r as i32) * 22;
+mg += pb / 2; eg += pb;
+let behind_mask = FILE_MASKS[f] & ((1u64 << s) - 1);
+if (pos.pieces[3].0 & behind_mask) != 0 { eg += 25; }
+if (pos.pieces[9].0 & behind_mask) != 0 { eg -= 25; }
+}
+}
+let mut bp = pos.pieces[6];
+while !bp.is_empty() {
+let s = bp.pop_lsb();
+let (r, f) = (s / 8, s % 8);
+let mut span = FILE_MASKS[f];
+if f > 0 { span |= FILE_MASKS[f - 1]; }
+if f < 7 { span |= FILE_MASKS[f + 1]; }
+if (pos.pieces[0].0 & span & ((1u64 << (r * 8)) - 1)) == 0 {
+let pb = ((7 - r) as i32) * 22;
+mg -= pb / 2; eg -= pb;
+let behind_mask = FILE_MASKS[f] & (!0u64 << (s + 1));
+if (pos.pieces[9].0 & behind_mask) != 0 { eg -= 25; }
+if (pos.pieces[3].0 & behind_mask) != 0 { eg += 25; }
+}
+}
+let pc = phase.min(24);
+let hce = (mg * pc + eg * (24 - pc)) / 24;
+let stm = if pos.side == WHITE { hce } else { -hce };
+if pc <= 5 || !net.loaded {
+stm
+} else {
+let nnue = net.eval(pos).clamp(-350, 350);
+(stm * 17 + nnue * 3) / 20
+}
 }
