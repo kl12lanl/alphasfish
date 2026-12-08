@@ -83,7 +83,7 @@ impl<'a> Searcher<'a> {
         alpha
     }
 
-    pub fn alphabeta(&mut self, mut depth: i32, mut alpha: i32, beta: i32, ply: usize, allow_null: bool) -> i32 {
+    pub fn alphabeta(&mut self, mut depth: i32, mut alpha: i32, beta: i32, ply: usize, allow_null: bool, excluded: Move) -> i32 {
         if ply > 0 && self.pos.is_repetition() { return 0; }
 
         let us = self.pos.side;
@@ -99,7 +99,7 @@ impl<'a> Searcher<'a> {
         let entry = self.tt[tt_idx];
         let mut tt_move = Move::NULL;
 
-        if entry.key == self.pos.hash && entry.flag != 0 {
+        if excluded == Move::NULL && entry.key == self.pos.hash && entry.flag != 0 {
             tt_move = entry.best_move;
             if (entry.depth as i32) >= depth && ply > 0 {
                 if entry.flag == 1 { return entry.score; }
@@ -112,27 +112,24 @@ impl<'a> Searcher<'a> {
         if ply < 64 { self.eval_stack[ply] = static_eval; }
         let improving = !in_chk && ply >= 2 && static_eval > self.eval_stack[ply - 2];
 
-        // Reverse Futility Pruning (RFP) с учётом Improving Heuristic
         let rfp_margin = if improving { 95 * depth } else { 70 * depth };
-        if !in_chk && ply > 0 && depth <= 4 && beta.abs() < 80000 && static_eval - rfp_margin >= beta {
+        if excluded == Move::NULL && !in_chk && ply > 0 && depth <= 4 && beta.abs() < 80000 && static_eval - rfp_margin >= beta {
             return static_eval;
         }
 
-        // Razoring на глубине 1-2 при сильном отставании
-        if !in_chk && ply > 0 && depth <= 2 && alpha.abs() < 80000 && static_eval + 260 * depth < alpha {
+        if excluded == Move::NULL && !in_chk && ply > 0 && depth <= 2 && alpha.abs() < 80000 && static_eval + 260 * depth < alpha {
             let q_sc = self.quiescence(alpha, beta, ply);
             if q_sc < alpha { return q_sc; }
         }
 
-        // Null Move Pruning с динамической редукцией
-        if allow_null && !in_chk && depth >= 3 && ply > 0 && static_eval >= beta {
+        if excluded == Move::NULL && allow_null && !in_chk && depth >= 3 && ply > 0 && static_eval >= beta {
             let r = 3 + (depth / 6);
             let old_ep = self.pos.ep;
             if old_ep != -1 { self.pos.hash ^= crate::pos::ZOBRIST.ep[old_ep as usize]; self.pos.ep = -1; }
             self.pos.side ^= 1;
             self.pos.hash ^= crate::pos::ZOBRIST.side;
 
-            let null_sc = -self.alphabeta(depth - r, -beta, -beta + 1, ply + 1, false);
+            let null_sc = -self.alphabeta(depth - r, -beta, -beta + 1, ply + 1, false, Move::NULL);
 
             self.pos.side ^= 1;
             self.pos.hash ^= crate::pos::ZOBRIST.side;
@@ -156,6 +153,8 @@ impl<'a> Searcher<'a> {
 
         for i in 0..list.len {
             let m = list.pick_best(i);
+            if m == excluded { continue; }
+
             let is_cap = self.pos.board[m.to()] != NONE || m.flag() == 2;
             let moved_p = self.pos.board[m.from()] as usize;
             let to_r = m.to() / 8;
@@ -165,8 +164,19 @@ impl<'a> Searcher<'a> {
                 if !see_ge(self.pos, m, -85 * depth) { continue; }
             }
 
-            // Продление для опасных проходных пешек на 6-й/7-й (3-й/2-й) горизонталях
-            let ext = if (moved_p == 0 && to_r >= 5) || (moved_p == 6 && to_r <= 2) { 1 } else { 0 };
+            let mut ext = if (moved_p == 0 && to_r >= 5) || (moved_p == 6 && to_r <= 2) { 1 } else { 0 };
+
+            // Singular Extension (продление единственного хода из TT на глубине >= 7)
+            if ply > 0 && depth >= 7 && m == tt_move && excluded == Move::NULL
+                && (entry.depth as i32) >= depth - 3 && (entry.flag == 1 || entry.flag == 3) && entry.score.abs() < 80000
+            {
+                let sing_beta = entry.score - depth * 2;
+                let sing_sc = self.alphabeta((depth - 1) / 2, sing_beta - 1, sing_beta, ply, false, m);
+                if sing_sc < sing_beta {
+                    ext = 1;
+                }
+            }
+
             let next_depth = depth - 1 + ext;
 
             let u = self.pos.make_move(m);
@@ -180,16 +190,16 @@ impl<'a> Searcher<'a> {
             if legal >= 4 && depth >= 3 && !in_chk && !is_cap && m.promo() == 0 && ext == 0 {
                 let mut r = if legal >= 10 && depth >= 4 { 3 } else { 2 };
                 if !improving { r += 1; }
-                sc = -self.alphabeta(depth - r, -alpha - 1, -alpha, ply + 1, true);
+                sc = -self.alphabeta(depth - r, -alpha - 1, -alpha, ply + 1, true, Move::NULL);
                 if sc > alpha && !self.stop {
-                    sc = -self.alphabeta(next_depth, -beta, -alpha, ply + 1, true);
+                    sc = -self.alphabeta(next_depth, -beta, -alpha, ply + 1, true, Move::NULL);
                 }
             } else if legal == 1 {
-                sc = -self.alphabeta(next_depth, -beta, -alpha, ply + 1, true);
+                sc = -self.alphabeta(next_depth, -beta, -alpha, ply + 1, true, Move::NULL);
             } else {
-                sc = -self.alphabeta(next_depth, -alpha - 1, -alpha, ply + 1, true);
+                sc = -self.alphabeta(next_depth, -alpha - 1, -alpha, ply + 1, true, Move::NULL);
                 if sc > alpha && sc < beta && !self.stop {
-                    sc = -self.alphabeta(next_depth, -beta, -alpha, ply + 1, true);
+                    sc = -self.alphabeta(next_depth, -beta, -alpha, ply + 1, true, Move::NULL);
                 }
             }
 
@@ -216,11 +226,14 @@ impl<'a> Searcher<'a> {
         }
 
         if legal == 0 {
+            if excluded != Move::NULL { return alpha; }
             return if in_chk { -90000 - depth } else { 0 };
         }
 
-        let flag = if best_sc <= orig_alpha { 2 } else if best_sc >= beta { 3 } else { 1 };
-        self.tt[tt_idx] = TTEntry { key: self.pos.hash, best_move: best_mv, score: best_sc, depth: depth as i8, flag };
+        if excluded == Move::NULL {
+            let flag = if best_sc <= orig_alpha { 2 } else if best_sc >= beta { 3 } else { 1 };
+            self.tt[tt_idx] = TTEntry { key: self.pos.hash, best_move: best_mv, score: best_sc, depth: depth as i8, flag };
+        }
         best_sc
     }
 
@@ -233,38 +246,33 @@ impl<'a> Searcher<'a> {
         for i in 0..list.len {
             let m = list.pick_best(i);
             let u = self.pos.make_move(m);
-            if !self.pos.in_check(self.pos.side ^ 1) {
-                root_moves[root_len] = m;
-                root_len += 1;
-            }
-            self.pos.unmake_move(m, u);
-        }
-
-        if root_len == 0 { return (Move::NULL, 0, 0); }
-
-        let mut best_move = root_moves[0];
-        let mut best_score = 0;
-        let mut reached = 1;
-
-        for d in 1..=max_depth {
-            let mut delta = 50;
-            let mut alpha = if d >= 4 { (best_score - delta).max(-100000) } else { -100000 };
-            let mut beta = if d >= 4 { (best_score + delta).min(100000) } else { 100000 };
-
-            loop {
-                let mut cur_a = alpha;
-                let mut cur_best = root_moves[0];
-                let mut best_idx = 0;
-
-                for idx in 0..root_len {
+if !self.pos.in_check(self.pos.side ^ 1) {
+root_moves[root_len] = m;
+root_len += 1;
+}
+self.pos.unmake_move(m, u);
+}
+if root_len == 0 { return (Move::NULL, 0, 0); }
+let mut best_move = root_moves[0];
+let mut best_score = 0;
+let mut reached = 1;
+for d in 1..=max_depth {
+let mut delta = 50;
+let mut alpha = if d >= 4 { (best_score - delta).max(-100000) } else { -100000 };
+let mut beta = if d >= 4 { (best_score + delta).min(100000) } else { 100000 };
+loop {
+let mut cur_a = alpha;
+let mut cur_best = root_moves[0];
+let mut best_idx = 0;
+for idx in 0..root_len {
 let m = root_moves[idx];
 let u = self.pos.make_move(m);
 let sc = if idx == 0 {
--self.alphabeta(d - 1, -beta, -cur_a, 1, true)
+-self.alphabeta(d - 1, -beta, -cur_a, 1, true, Move::NULL)
 } else {
-let mut s = -self.alphabeta(d - 1, -cur_a - 1, -cur_a, 1, true);
+let mut s = -self.alphabeta(d - 1, -cur_a - 1, -cur_a, 1, true, Move::NULL);
 if s > cur_a && s < beta && !self.stop {
-s = -self.alphabeta(d - 1, -beta, -cur_a, 1, true);
+s = -self.alphabeta(d - 1, -beta, -cur_a, 1, true, Move::NULL);
 }
 s
 };
