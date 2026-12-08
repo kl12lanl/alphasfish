@@ -260,39 +260,59 @@ pub fn evaluate(pos: &Position, net: &NnueNet) -> i32 {
     mg += (w_att_units * w_att_units * 3).min(220);
     mg -= (b_att_units * b_att_units * 3).min(220);
 
-    let mut wp = pos.pieces[0];
-    while !wp.is_empty() {
-        let s = wp.pop_lsb();
-        let (r, f) = (s / 8, s % 8);
-        let mut span = FILE_MASKS[f];
-        if f > 0 { span |= FILE_MASKS[f - 1]; }
-        if f < 7 { span |= FILE_MASKS[f + 1]; }
-        if (pos.pieces[6].0 & span & (!0u64 << ((r + 1) * 8))) == 0 {
-            let pb = (r as i32) * 20;
-            mg += pb / 2; eg += pb;
+    // Структура пешек: сдвоенные и изолированные пешки
+    for f in 0..8usize {
+        let wp_f = pos.pieces[0].0 & FILE_MASKS[f];
+        let bp_f = pos.pieces[6].0 & FILE_MASKS[f];
+        let mut adj = 0u64;
+        if f > 0 { adj |= FILE_MASKS[f - 1]; }
+        if f < 7 { adj |= FILE_MASKS[f + 1]; }
+
+        if wp_f != 0 {
+            let cnt = wp_f.count_ones() as i32;
+            if cnt > 1 { mg -= (cnt - 1) * 14; eg -= (cnt - 1) * 22; }
+            if (pos.pieces[0].0 & adj) == 0 { mg -= 15; eg -= 20; }
         }
-    }
-    let mut bp = pos.pieces[6];
-    while !bp.is_empty() {
-        let s = bp.pop_lsb();
-        let (r, f) = (s / 8, s % 8);
-        let mut span = FILE_MASKS[f];
-        if f > 0 { span |= FILE_MASKS[f - 1]; }
-        if f < 7 { span |= FILE_MASKS[f + 1]; }
-        if (pos.pieces[0].0 & span & ((1u64 << (r * 8)) - 1)) == 0 {
-            let pb = ((7 - r) as i32) * 20;
-            mg -= pb / 2; eg -= pb;
+        if bp_f != 0 {
+            let cnt = bp_f.count_ones() as i32;
+            if cnt > 1 { mg += (cnt - 1) * 14; eg += (cnt - 1) * 22; }
+            if (pos.pieces[6].0 & adj) == 0 { mg += 15; eg += 20; }
         }
     }
 
+    // Проходные пешки
+    let mut wp = pos.pieces[0];
+    while !wp.is_empty() {
+let s = wp.pop_lsb();
+let (r, f) = (s / 8, s % 8);
+let mut span = FILE_MASKS[f];
+if f > 0 { span |= FILE_MASKS[f - 1]; }
+if f < 7 { span |= FILE_MASKS[f + 1]; }
+if (pos.pieces[6].0 & span & (!0u64 << ((r + 1) * 8))) == 0 {
+let pb = (r as i32) * 22;
+mg += pb / 2; eg += pb;
+}
+}
+let mut bp = pos.pieces[6];
+while !bp.is_empty() {
+let s = bp.pop_lsb();
+let (r, f) = (s / 8, s % 8);
+let mut span = FILE_MASKS[f];
+if f > 0 { span |= FILE_MASKS[f - 1]; }
+if f < 7 { span |= FILE_MASKS[f + 1]; }
+if (pos.pieces[0].0 & span & ((1u64 << (r * 8)) - 1)) == 0 {
+let pb = ((7 - r) as i32) * 22;
+mg -= pb / 2; eg -= pb;
+}
+}
 let pc = phase.min(24);
 let hce = (mg * pc + eg * (24 - pc)) / 24;
 let stm = if pos.side == WHITE { hce } else { -hce };
-if pc <= 4 || !net.loaded {
+if pc <= 5 || !net.loaded {
 stm
 } else {
-let nnue = net.eval(pos).clamp(-600, 600);
-// Баланс 55% PeSTO + 45% NNUE
-(stm * 11 + nnue * 9) / 20
+let nnue = net.eval(pos).clamp(-350, 350);
+// 85% точного позиционного ядра + 15% NNUE (без тактического шума)
+(stm * 17 + nnue * 3) / 20
 }
 }
