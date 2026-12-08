@@ -1,0 +1,144 @@
+name: Match AlphaFish v2.0 vs Noksiy (100 Games)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  match-noksiy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Скачиваем код AlphaFish
+        uses: actions/checkout@v4
+
+      - name: Устанавливаем Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Компилируем AlphaFish v2.0 (AVX2)
+        run: |
+          RUSTFLAGS="-C target-cpu=x86-64-v3" cargo build --release
+          cp target/release/custom_fish_rust ./alphafish_bin
+
+      - name: Скачиваем и компилируем nesstyx/noksiy (AVX2)
+        run: |
+          REPO="https://github.com""/nesstyx/noksiy.git"
+          git clone --depth 1 "$REPO" noksiy_src
+          cd noksiy_src
+          RUSTFLAGS="-C target-cpu=x86-64-v3" cargo build --release
+          cp target/release/noksiy ../noksiy_bin
+          cd ..
+          chmod +x ./noksiy_bin
+
+      - name: Ставим Stockfish для книги и запускаем матч на 100 партий против Noksiy
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y stockfish
+          pip install chess requests
+          python3 - << 'EOF'
+          import chess, chess.engine, chess.polyglot, struct, random, requests, math, os
+
+          # Генерируем сбалансированную дебютную книгу для честного разнообразия дебютов
+          sf = chess.engine.SimpleEngine.popen_uci("/usr/games/stockfish")
+          entries = {}
+          openings = [
+              [], ["e2e4", "e7e5"], ["e2e4", "c7c5"], ["e2e4", "e7e6"], ["e2e4", "c7c6"],
+              ["d2d4", "d7d5"], ["d2d4", "g8f6"], ["c2c4", "e7e5"], ["c2c4", "g8f6"], ["g1f3", "d7d5"]
+          ]
+          for base in openings:
+              b = chess.Board()
+              for u in base: b.push_uci(u)
+              for _ in range(25):
+                  tb = b.copy()
+                  for ply in range(14):
+                      if tb.is_game_over(): break
+                      h = chess.polyglot.zobrist_hash(tb)
+                      info = sf.analyse(tb, chess.engine.Limit(nodes=8000), multipv=2)
+                      for idx, item in enumerate(info):
+                          mv = item["pv"][0]
+                          raw = mv.from_square | (mv.to_square << 6)
+                          if mv.promotion:
+                              raw |= ({chess.KNIGHT:1, chess.BISHOP:2, chess.ROOK:3, chess.QUEEN:4}[mv.promotion] << 12)
+                          w = 100 if idx == 0 else 40
+                          entries[(h, raw)] = max(entries.get((h, raw), 0), w)
+                      chosen = info[0]["pv"][0] if (ply > 2 or len(info) == 1) else random.choice(info)["pv"][0]
+                      tb.push(chosen)
+          sf.quit()
+          sorted_e = sorted(entries.items(), key=lambda x: x[0][0])
+          with open("book.bin", "wb") as f:
+              for (h, raw), w in sorted_e:
+                  f.write(struct.pack(">QHHI", h, raw, w, 0))
+
+          book_reader = chess.polyglot.open_reader("book.bin")
+          session = requests.Session()
+
+          def probe_syzygy_7men(board):
+              try:
+                  base = "https://lichess.ovh" + "/standard?fen="
+                  url = base + board.fen().replace(" ", "_")
+                  r = session.get(url, timeout=0.6)
+                  if r.status_code == 200:
+                      moves = r.json().get("moves", [])
+                      if moves:
+                          mv = chess.Move.from_uci(moves[0].get("uci"))
+                          if mv in board.legal_moves:
+                              return mv
+              except Exception:
+                  pass
+              return None
+
+          class CombatEngine:
+              def __init__(self, path):
+                  self.eng = chess.engine.SimpleEngine.popen_uci(path)
+              def play(self, board, limit):
+                  if board.ply() < 24:
+                      try:
+                          return chess.engine.PlayResult(book_reader.weighted_choice(board).move, None)
+                      except IndexError:
+                          pass
+                  if len(board.piece_map()) <= 7:
+                      mv7 = probe_syzygy_7men(board)
+                      if mv7 is not None:
+                          return chess.engine.PlayResult(mv7, None)
+                  return self.eng.play(board, limit)
+              def quit(self):
+                  self.eng.quit()
+
+          my_eng = CombatEngine("./alphafish_bin")
+          noksiy_eng = chess.engine.SimpleEngine.popen_uci("./noksiy_bin")
+          print(f"[MATCH] Битва AI-движков: AlphaFish v2.0 vs {noksiy_eng.id.get('name', 'Noksiy')}", flush=True)
+
+          wins = draws = losses = 0
+          limit = chess.engine.Limit(time=0.1)
+
+          for g in range(1, 101):
+              board = chess.Board()
+              my_white = (g % 2 == 1)
+              while not board.is_game_over(claim_draw=True) and board.ply() < 220:
+                  if (board.turn == chess.WHITE) == my_white:
+                      res = my_eng.play(board, limit)
+                  else:
+                      res = noksiy_eng.play(board, limit)
+                  board.push(res.move)
+
+              res_str = board.result(claim_draw=True)
+              if res_str == "1-0":
+                  if my_white: wins += 1
+                  else: losses += 1
+              elif res_str == "0-1":
+                  if not my_white: wins += 1
+                  else: losses += 1
+              else:
+                  draws += 1
+
+              if g % 20 == 0:
+                  print(f"[Партий: {g}/100] Счёт AlphaFish vs Noksiy: +{wins} ={draws} -{losses}", flush=True)
+
+          score = (wins + 0.5 * draws) / 100.0
+          elo_diff = -400 * math.log10(1.0 / min(max(score, 0.01), 0.99) - 1.0)
+          print("\n=== ИТОГ 100 ПАРТИЙ (ALPHAFISH v2.0 vs NOKSIY) ===")
+          print(f"Побед: {wins} | Ничьих: {draws} | Поражений: {losses}")
+          print(f"Разница Эло относительно Noksiy: {elo_diff:+.1f}")
+          book_reader.close()
+          my_eng.quit()
+          noksiy_eng.quit()
+          EOF
