@@ -314,10 +314,10 @@ if (pos.pieces[3].0 & behind_mask) != 0 { eg += 25; }
 let pc = phase.min(24);
 let hce = (mg * pc + eg * (24 - pc)) / 24;
 let stm = if pos.side == WHITE { hce } else { -hce };
-if pc <= 5 || !net.loaded {
+if !net.loaded {
 stm
 } else {
-let nnue = net.eval(pos).clamp(-350, 350);
-(stm * 17 + nnue * 3) / 20
+let nnue = net.eval(pos).clamp(-2500, 2500);
+(nnue * 9 + stm) / 10
 }
 }
