@@ -291,8 +291,8 @@ let stm = if pos.side == WHITE { hce } else { -hce };
 if pc <= 4 || !net.loaded {
 stm
 } else {
-let nnue = net.eval(pos).clamp(-1200, 1200);
-// Повышаем вес обученной на топ-ботах Lichess NNUE до 75% в миттельшпиле
-(stm + nnue * 3) / 4
+let nnue = net.eval(pos).clamp(-600, 600);
+// Баланс 55% PeSTO + 45% NNUE
+(stm * 11 + nnue * 9) / 20
 }
 }
