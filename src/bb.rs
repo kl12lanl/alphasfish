@@ -1,4 +1,5 @@
 use crate::pos::{Move, Position};
+use std::sync::LazyLock;
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct Bitboard(pub u64);
@@ -59,8 +60,7 @@ impl AttackTables {
         let mut pawn_att = [[Bitboard::EMPTY; 64]; 2];
         let mut sq = 0;
         while sq < 64 {
-            let r = (sq / 8) as i32;
-            let f = (sq % 8) as i32;
+            let (r, f) = ((sq / 8) as i32, (sq % 8) as i32);
             let ko: [(i32, i32); 8] = [(-2,-1),(-2,1),(-1,-2),(-1,2),(1,-2),(1,2),(2,-1),(2,1)];
             let mut i = 0;
             while i < 8 {
@@ -91,36 +91,149 @@ impl AttackTables {
 
 pub static TABLES: AttackTables = AttackTables::new();
 
-#[inline(always)]
-pub fn rook_attacks(sq: usize, occ: Bitboard) -> Bitboard {
+#[derive(Copy, Clone, Default)]
+struct MagicEntry {
+    mask: u64,
+    magic: u64,
+    shift: u32,
+    offset: usize,
+}
+
+struct MagicTables {
+    rook_entries: [MagicEntry; 64],
+    bishop_entries: [MagicEntry; 64],
+    attacks: Vec<u64>,
+}
+
+fn slow_rook_att(sq: usize, occ: u64) -> u64 {
     let mut att = 0u64;
     let (r, f) = ((sq / 8) as i32, (sq % 8) as i32);
     for &(dr, df) in &[(-1, 0), (1, 0), (0, -1), (0, 1)] {
         let (mut nr, mut nf) = (r + dr, f + df);
         while (0..8).contains(&nr) && (0..8).contains(&nf) {
-            let bit = 1u64 << (nr * 8 + nf);
-            att |= bit;
-            if (occ.0 & bit) != 0 { break; }
+            let b = 1u64 << (nr * 8 + nf);
+            att |= b;
+            if (occ & b) != 0 { break; }
             nr += dr; nf += df;
         }
     }
-    Bitboard(att)
+    att
 }
 
-#[inline(always)]
-pub fn bishop_attacks(sq: usize, occ: Bitboard) -> Bitboard {
+fn slow_bishop_att(sq: usize, occ: u64) -> u64 {
     let mut att = 0u64;
     let (r, f) = ((sq / 8) as i32, (sq % 8) as i32);
     for &(dr, df) in &[(-1, -1), (-1, 1), (1, -1), (1, 1)] {
         let (mut nr, mut nf) = (r + dr, f + df);
         while (0..8).contains(&nr) && (0..8).contains(&nf) {
-            let bit = 1u64 << (nr * 8 + nf);
-            att |= bit;
-            if (occ.0 & bit) != 0 { break; }
+            let b = 1u64 << (nr * 8 + nf);
+            att |= b;
+            if (occ & b) != 0 { break; }
             nr += dr; nf += df;
         }
     }
-    Bitboard(att)
+    att
+}
+
+fn build_magics() -> MagicTables {
+    let mut rng: u64 = 0x10624DD3F16835B7;
+    let mut next_rand = || -> u64 {
+        rng ^= rng >> 12; rng ^= rng << 25; rng ^= rng >> 27;
+        rng.wrapping_mul(0x2545F4914F6CDD1D)
+    };
+    let mut sparse_rand = || -> u64 { next_rand() & next_rand() & next_rand() };
+
+    let mut rook_entries = [MagicEntry::default(); 64];
+    let mut bishop_entries = [MagicEntry::default(); 64];
+    let mut attacks = Vec::with_capacity(108_000);
+
+    for sq in 0..64 {
+        let (r, f) = (sq / 8, sq % 8);
+        let mut rmask = 0u64;
+        for nr in 1..7 { if nr != r { rmask |= 1u64 << (nr * 8 + f); } }
+        for nf in 1..7 { if nf != f { rmask |= 1u64 << (r * 8 + nf); } }
+
+        let bits = rmask.count_ones();
+        let size = 1usize << bits;
+        let mut occs = vec![0u64; size];
+        let mut atts = vec![0u64; size];
+        let mut sub = 0u64;
+        for i in 0..size {
+            occs[i] = sub;
+            atts[i] = slow_rook_att(sq, sub);
+            sub = sub.wrapping_sub(rmask) & rmask;
+        }
+
+        let shift = 64 - bits;
+        let mut used = vec![u64::MAX; size];
+        let magic = loop {
+            let cand = sparse_rand();
+            used.fill(u64::MAX);
+            let mut ok = true;
+            for i in 0..size {
+                let idx = (occs[i].wrapping_mul(cand) >> shift) as usize;
+                if used[idx] == u64::MAX { used[idx] = atts[i]; }
+                else if used[idx] != atts[i] { ok = false; break; }
+            }
+            if ok { break cand; }
+        };
+        let offset = attacks.len();
+        attacks.extend_from_slice(&used);
+        rook_entries[sq] = MagicEntry { mask: rmask, magic, shift, offset };
+
+        let mut bmask = 0u64;
+        for &(dr, df) in &[(-1i32, -1i32), (-1, 1), (1, -1), (1, 1)] {
+            let (mut nr, mut nf) = (r as i32 + dr, f as i32 + df);
+            while (1..7).contains(&nr) && (1..7).contains(&nf) {
+                bmask |= 1u64 << (nr * 8 + nf);
+                nr += dr; nf += df;
+            }
+        }
+        let bbits = bmask.count_ones();
+        let bsize = 1usize << bbits;
+        let mut boccs = vec![0u64; bsize];
+        let mut batts = vec![0u64; bsize];
+        let mut bsub = 0u64;
+        for i in 0..bsize {
+            boccs[i] = bsub;
+            batts[i] = slow_bishop_att(sq, bsub);
+            bsub = bsub.wrapping_sub(bmask) & bmask;
+        }
+        let bshift = 64 - bbits;
+        let mut bused = vec![u64::MAX; bsize];
+        let bmagic = loop {
+            let cand = sparse_rand();
+            bused.fill(u64::MAX);
+            let mut ok = true;
+            for i in 0..bsize {
+                let idx = (boccs[i].wrapping_mul(cand) >> bshift) as usize;
+                if bused[idx] == u64::MAX { bused[idx] = batts[i]; }
+                else if bused[idx] != batts[i] { ok = false; break; }
+            }
+            if ok { break cand; }
+        };
+        let boffset = attacks.len();
+        attacks.extend_from_slice(&bused);
+        bishop_entries[sq] = MagicEntry { mask: bmask, magic: bmagic, shift: bshift, offset: boffset };
+    }
+
+    MagicTables { rook_entries, bishop_entries, attacks }
+}
+
+static MAGICS: LazyLock<MagicTables> = LazyLock::new(build_magics);
+
+#[inline(always)]
+pub fn rook_attacks(sq: usize, occ: Bitboard) -> Bitboard {
+    let m = &MAGICS.rook_entries[sq];
+    let idx = ((occ.0 & m.mask).wrapping_mul(m.magic) >> m.shift) as usize;
+    Bitboard(MAGICS.attacks[m.offset + idx])
+}
+
+#[inline(always)]
+pub fn bishop_attacks(sq: usize, occ: Bitboard) -> Bitboard {
+    let m = &MAGICS.bishop_entries[sq];
+    let idx = ((occ.0 & m.mask).wrapping_mul(m.magic) >> m.shift) as usize;
+    Bitboard(MAGICS.attacks[m.offset + idx])
 }
 
 #[inline(always)]
@@ -177,9 +290,9 @@ pub fn see_ge(pos: &Position, m: Move, threshold: i32) -> bool {
         }
         if !found { break; }
         if balance >= 0 {
-            if next_victim == off + 5 && (att & pos.occ[side].0) != 0 { side ^= 1; }
-            break;
-        }
-    }
-    pos.side != side
+if next_victim == off + 5 && (att & pos.occ[side].0) != 0 { side ^= 1; }
+break;
+}
+}
+pos.side != side
 }
