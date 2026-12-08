@@ -21,6 +21,7 @@ pub struct Searcher<'a> {
     pub tt: &'a mut Vec<TTEntry>,
     pub killers: [[Move; 2]; 64],
     pub history: [[i32; 64]; 12],
+    pub countermoves: [[Move; 64]; 12],
     pub eval_stack: [i32; 64],
     pub nodes: u64,
     pub max_nodes: u64,
@@ -83,12 +84,12 @@ impl<'a> Searcher<'a> {
         alpha
     }
 
-    pub fn alphabeta(&mut self, mut depth: i32, mut alpha: i32, beta: i32, ply: usize, allow_null: bool, excluded: Move) -> i32 {
+    pub fn alphabeta(&mut self, mut depth: i32, mut alpha: i32, beta: i32, ply: usize, allow_null: bool, excluded: Move, prev_p: usize, prev_to: usize) -> i32 {
         if ply > 0 && self.pos.is_repetition() { return 0; }
 
         let us = self.pos.side;
         let in_chk = self.pos.in_check(us);
-        if in_chk { depth += 1; }
+        if in_chk && ply < 40 { depth += 1; }
         if depth <= 0 || ply >= 62 { return self.quiescence(alpha, beta, ply); }
 
         self.nodes += 1;
@@ -108,7 +109,6 @@ impl<'a> Searcher<'a> {
             }
         }
 
-        // Internal Iterative Reduction (IIR) при отсутствии хода из TT на глубине >= 4
         if excluded == Move::NULL && tt_move == Move::NULL && depth >= 4 && !in_chk {
             depth -= 1;
         }
@@ -126,7 +126,7 @@ impl<'a> Searcher<'a> {
             self.pos.side ^= 1;
             self.pos.hash ^= crate::pos::ZOBRIST.side;
 
-            let null_sc = -self.alphabeta(depth - 3, -beta, -beta + 1, ply + 1, false, Move::NULL);
+            let null_sc = -self.alphabeta(depth - 3, -beta, -beta + 1, ply + 1, false, Move::NULL, 12, 0);
 
             self.pos.side ^= 1;
             self.pos.hash ^= crate::pos::ZOBRIST.side;
@@ -138,7 +138,17 @@ impl<'a> Searcher<'a> {
 
         let mut list = MoveList::new();
         let k1 = if ply < 64 { self.killers[ply][0] } else { Move::NULL };
-        let k2 = if ply < 64 { self.killers[ply][1] } else { Move::NULL };
+        let k2 = if ply < 64 {
+            if self.killers[ply][1] != Move::NULL {
+                self.killers[ply][1]
+            } else if prev_p < 12 {
+                self.countermoves[prev_p][prev_to]
+            } else {
+                Move::NULL
+            }
+        } else {
+            Move::NULL
+        };
         self.pos.generate_moves(&mut list, false, tt_move, k1, k2, &self.history);
 
         let orig_alpha = alpha;
@@ -153,7 +163,8 @@ impl<'a> Searcher<'a> {
 
             let is_cap = self.pos.board[m.to()] != NONE || m.flag() == 2;
             let moved_p = self.pos.board[m.from()] as usize;
-            let to_r = m.to() / 8;
+            let to_sq = m.to();
+            let to_r = to_sq / 8;
 
             if can_futility && legal > 0 && !is_cap && m.promo() == 0 { continue; }
             if !in_chk && ply > 0 && depth <= 3 && legal > 0 && is_cap && m.promo() == 0 {
@@ -166,7 +177,7 @@ impl<'a> Searcher<'a> {
                 && (entry.depth as i32) >= depth - 3 && (entry.flag == 1 || entry.flag == 3) && entry.score.abs() < 80000
             {
                 let sing_beta = entry.score - depth * 2;
-                let sing_sc = self.alphabeta((depth - 1) / 2, sing_beta - 1, sing_beta, ply, false, m);
+                let sing_sc = self.alphabeta((depth - 1) / 2, sing_beta - 1, sing_beta, ply, false, m, prev_p, prev_to);
                 if sing_sc < sing_beta {
                     ext = 1;
                 }
@@ -184,16 +195,16 @@ impl<'a> Searcher<'a> {
             let mut sc;
             if legal >= 4 && depth >= 3 && !in_chk && !is_cap && m.promo() == 0 && ext == 0 {
                 let r = if legal >= 10 && depth >= 4 { 3 } else { 2 };
-                sc = -self.alphabeta(depth - r, -alpha - 1, -alpha, ply + 1, true, Move::NULL);
+                sc = -self.alphabeta(depth - r, -alpha - 1, -alpha, ply + 1, true, Move::NULL, moved_p, to_sq);
                 if sc > alpha && !self.stop {
-                    sc = -self.alphabeta(next_depth, -beta, -alpha, ply + 1, true, Move::NULL);
+                    sc = -self.alphabeta(next_depth, -beta, -alpha, ply + 1, true, Move::NULL, moved_p, to_sq);
                 }
             } else if legal == 1 {
-                sc = -self.alphabeta(next_depth, -beta, -alpha, ply + 1, true, Move::NULL);
+                sc = -self.alphabeta(next_depth, -beta, -alpha, ply + 1, true, Move::NULL, moved_p, to_sq);
             } else {
-                sc = -self.alphabeta(next_depth, -alpha - 1, -alpha, ply + 1, true, Move::NULL);
+                sc = -self.alphabeta(next_depth, -alpha - 1, -alpha, ply + 1, true, Move::NULL, moved_p, to_sq);
                 if sc > alpha && sc < beta && !self.stop {
-                    sc = -self.alphabeta(next_depth, -beta, -alpha, ply + 1, true, Move::NULL);
+                    sc = -self.alphabeta(next_depth, -beta, -alpha, ply + 1, true, Move::NULL, moved_p, to_sq);
                 }
             }
 
@@ -209,8 +220,11 @@ impl<'a> Searcher<'a> {
                         if !is_cap && ply < 64 {
                             self.killers[ply][1] = self.killers[ply][0];
                             self.killers[ply][0] = m;
+                            if prev_p < 12 {
+                                self.countermoves[prev_p][prev_to] = m;
+                            }
                             let bonus = depth * depth * 16;
-                            let h = &mut self.history[moved_p][m.to()];
+                            let h = &mut self.history[moved_p][to_sq];
                             *h += bonus - (*h * bonus.abs()) / 16384;
                         }
                         break;
@@ -249,28 +263,28 @@ impl<'a> Searcher<'a> {
 
         if root_len == 0 { return (Move::NULL, 0, 0); }
 
-        let mut best_move = root_moves[0];
-        let mut best_score = 0;
-        let mut reached = 1;
-
-        for d in 1..=max_depth {
-            let mut delta = 55;
-            let mut alpha = if d >= 4 { (best_score - delta).max(-100000) } else { -100000 };
-            let mut beta = if d >= 4 { (best_score + delta).min(100000) } else { 100000 };
-
-            loop {
+let mut best_move = root_moves[0];
+let mut best_score = 0;
+let mut reached = 1;
+for d in 1..=max_depth {
+let mut delta = 55;
+let mut alpha = if d >= 4 { (best_score - delta).max(-100000) } else { -100000 };
+let mut beta = if d >= 4 { (best_score + delta).min(100000) } else { 100000 };
+loop {
 let mut cur_a = alpha;
 let mut cur_best = root_moves[0];
 let mut best_idx = 0;
 for idx in 0..root_len {
 let m = root_moves[idx];
+let moved_p = self.pos.board[m.from()] as usize;
+let to_sq = m.to();
 let u = self.pos.make_move(m);
 let sc = if idx == 0 {
--self.alphabeta(d - 1, -beta, -cur_a, 1, true, Move::NULL)
+-self.alphabeta(d - 1, -beta, -cur_a, 1, true, Move::NULL, moved_p, to_sq)
 } else {
-let mut s = -self.alphabeta(d - 1, -cur_a - 1, -cur_a, 1, true, Move::NULL);
+let mut s = -self.alphabeta(d - 1, -cur_a - 1, -cur_a, 1, true, Move::NULL, moved_p, to_sq);
 if s > cur_a && s < beta && !self.stop {
-s = -self.alphabeta(d - 1, -beta, -cur_a, 1, true, Move::NULL);
+s = -self.alphabeta(d - 1, -beta, -cur_a, 1, true, Move::NULL, moved_p, to_sq);
 }
 s
 };
