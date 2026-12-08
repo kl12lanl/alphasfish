@@ -108,15 +108,18 @@ impl<'a> Searcher<'a> {
             }
         }
 
+        // Internal Iterative Reduction (IIR) при отсутствии хода из TT на глубине >= 4
+        if excluded == Move::NULL && tt_move == Move::NULL && depth >= 4 && !in_chk {
+            depth -= 1;
+        }
+
         let static_eval = if !in_chk { evaluate(self.pos, self.net) } else { 0 };
         if ply < 64 { self.eval_stack[ply] = static_eval; }
 
-        // Reverse Futility Pruning (безопасный запас 115 * depth)
         if excluded == Move::NULL && !in_chk && ply > 0 && depth <= 3 && beta.abs() < 80000 && static_eval - 115 * depth >= beta {
             return static_eval;
         }
 
-        // Null Move Pruning
         if excluded == Move::NULL && allow_null && !in_chk && depth >= 3 && ply > 0 && static_eval >= beta {
             let old_ep = self.pos.ep;
             if old_ep != -1 { self.pos.hash ^= crate::pos::ZOBRIST.ep[old_ep as usize]; self.pos.ep = -1; }
@@ -256,9 +259,9 @@ impl<'a> Searcher<'a> {
             let mut beta = if d >= 4 { (best_score + delta).min(100000) } else { 100000 };
 
             loop {
-                let mut cur_a = alpha;
-                let mut cur_best = root_moves[0];
-                let mut best_idx = 0;
+let mut cur_a = alpha;
+let mut cur_best = root_moves[0];
+let mut best_idx = 0;
 for idx in 0..root_len {
 let m = root_moves[idx];
 let u = self.pos.make_move(m);
