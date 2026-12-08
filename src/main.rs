@@ -155,6 +155,7 @@ fn main() {
                 tt: &mut tt,
                 killers: [[Move::NULL; 2]; 64],
                 history: [[0; 64]; 12],
+                countermoves: [[Move::NULL; 64]; 12],
                 eval_stack: [0; 64],
                 nodes: 0,
                 max_nodes,
