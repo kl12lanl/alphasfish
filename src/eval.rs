@@ -281,6 +281,7 @@ pub fn evaluate(pos: &Position, net: &NnueNet) -> i32 {
         }
     }
 
+// Проходные пешки + связанные проходные + правило Тарраша (ладья позади проходной)
 let mut wp = pos.pieces[0];
 while !wp.is_empty() {
 let s = wp.pop_lsb();
@@ -289,11 +290,15 @@ let mut span = FILE_MASKS[f];
 if f > 0 { span |= FILE_MASKS[f - 1]; }
 if f < 7 { span |= FILE_MASKS[f + 1]; }
 if (pos.pieces[6].0 & span & (!0u64 << ((r + 1) * 8))) == 0 {
-let pb = (r as i32) * 22;
+let mut pb = (r as i32) * 24;
+let mut adj = 0u64;
+if f > 0 { adj |= FILE_MASKS[f - 1]; }
+if f < 7 { adj |= FILE_MASKS[f + 1]; }
+if (pos.pieces[0].0 & adj) != 0 { pb += (r as i32) * 8; }
 mg += pb / 2; eg += pb;
 let behind_mask = FILE_MASKS[f] & ((1u64 << s) - 1);
-if (pos.pieces[3].0 & behind_mask) != 0 { eg += 25; }
-if (pos.pieces[9].0 & behind_mask) != 0 { eg -= 25; }
+if (pos.pieces[3].0 & behind_mask) != 0 { eg += 28; }
+if (pos.pieces[9].0 & behind_mask) != 0 { eg -= 28; }
 }
 }
 let mut bp = pos.pieces[6];
@@ -304,11 +309,15 @@ let mut span = FILE_MASKS[f];
 if f > 0 { span |= FILE_MASKS[f - 1]; }
 if f < 7 { span |= FILE_MASKS[f + 1]; }
 if (pos.pieces[0].0 & span & ((1u64 << (r * 8)) - 1)) == 0 {
-let pb = ((7 - r) as i32) * 22;
+let mut pb = ((7 - r) as i32) * 24;
+let mut adj = 0u64;
+if f > 0 { adj |= FILE_MASKS[f - 1]; }
+if f < 7 { adj |= FILE_MASKS[f + 1]; }
+if (pos.pieces[6].0 & adj) != 0 { pb += ((7 - r) as i32) * 8; }
 mg -= pb / 2; eg -= pb;
 let behind_mask = FILE_MASKS[f] & (!0u64 << (s + 1));
-if (pos.pieces[9].0 & behind_mask) != 0 { eg -= 25; }
-if (pos.pieces[3].0 & behind_mask) != 0 { eg += 25; }
+if (pos.pieces[9].0 & behind_mask) != 0 { eg -= 28; }
+if (pos.pieces[3].0 & behind_mask) != 0 { eg += 28; }
 }
 }
 let pc = phase.min(24);
@@ -317,8 +326,8 @@ let stm = if pos.side == WHITE { hce } else { -hce };
 if !net.loaded {
 stm
 } else {
-// Используем 38M NNUE как позиционный корректировщик (±180 cp) поверх точного материала
-let nnue_bonus = (net.eval(pos) / 3).clamp(-180, 180);
+// Расширяем коридор 38M NNUE до ±240 cp поверх точного материала
+let nnue_bonus = (net.eval(pos) * 2 / 5).clamp(-240, 240);
 stm + nnue_bonus
 }
 }
