@@ -1,15 +1,10 @@
-name: Match AlphaFish v2.0 vs Asymptote Rust (~2520 Elo)
+name: Match AlphaFish v2.0 vs GNU Chess (~2450-2500 Elo)
 
 on:
   workflow_dispatch:
-    inputs:
-      rival_repo:
-        description: 'Соперник на Rust (alvinypeng/asymptote ~2520 Elo или mvanthoor/rustic ~2200 Elo)'
-        required: false
-        default: 'alvinypeng/asymptote'
 
 jobs:
-  match-rust:
+  match-gnuchess:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -24,23 +19,14 @@ jobs:
           RUSTFLAGS="-C target-cpu=x86-64-v3" cargo build --release
           cp target/release/custom_fish_rust ./alphafish_bin
 
-      - name: Скачиваем и компилируем соперника на Rust
-        run: |
-          RIVAL="${{ github.event.inputs.rival_repo || 'alvinypeng/asymptote' }}"
-          REPO="https://github.com""/${RIVAL}.git"
-          echo "[INFO] Собираю соперника: $RIVAL"
-          git clone --depth 1 "$REPO" rival_src
-          cd rival_src
-          RUSTFLAGS="-C target-cpu=x86-64-v3" cargo build --release
-          find target/release -maxdepth 1 -type f -executable -exec cp {} ../rival_bin \;
-          cd ..
-          chmod +x ./rival_bin
-
-      - name: Ставим Stockfish для дебютной книги и запускаем матч на 100 партий
+      - name: Устанавливаем GNU Chess (~2450-2500 Elo) и Stockfish для дебютной книги
         run: |
           sudo apt-get update
-          sudo apt-get install -y stockfish
+          sudo apt-get install -y stockfish gnuchess
           pip install chess requests
+
+      - name: Запускаем матч на 100 партий против GNU Chess (~2450-2500 Elo)
+        run: |
           python3 - << 'EOF'
           import chess, chess.engine, chess.polyglot, struct, random, requests, math
 
@@ -110,9 +96,9 @@ jobs:
                   self.eng.quit()
 
           my_eng = CombatEngine("./alphafish_bin")
-          rival_eng = chess.engine.SimpleEngine.popen_uci("./rival_bin")
-          rival_name = rival_eng.id.get("name", "Rust Rival")
-          print(f"[MATCH] Битва Rust-движков: AlphaFish v2.0 vs {rival_name}", flush=True)
+          rival_eng = chess.engine.SimpleEngine.popen_uci(["/usr/games/gnuchess", "--uci"])
+          rival_name = rival_eng.id.get("name", "GNU Chess 6 (~2475 Elo)")
+          print(f"[MATCH] Битва движков: AlphaFish v2.0 vs {rival_name}", flush=True)
 
           wins = draws = losses = 0
           limit = chess.engine.Limit(time=0.1)
@@ -144,7 +130,7 @@ jobs:
           elo_diff = -400 * math.log10(1.0 / min(max(score, 0.01), 0.99) - 1.0)
           print(f"\n=== ИТОГ 100 ПАРТИЙ (ALPHAFISH v2.0 vs {rival_name}) ===")
           print(f"Побед: {wins} | Ничьих: {draws} | Поражений: {losses}")
-          print(f"Разница Эло: {elo_diff:+.1f} | Ориентировочный рейтинг (от базы ~2520): ~{int(2520 + elo_diff)} Эло")
+          print(f"Разница Эло: {elo_diff:+.1f} | Итоговый рейтинг (от базы GNU Chess ~2475): ~{int(2475 + elo_diff)} Эло")
           book_reader.close()
           my_eng.quit()
           rival_eng.quit()
