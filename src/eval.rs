@@ -148,6 +148,28 @@ impl NnueNet {
     }
 }
 
+#[inline(always)]
+fn is_white_outpost(sq: usize, wp: u64, bp: u64) -> bool {
+    let (r, f) = (sq / 8, sq % 8);
+    if !(3..=5).contains(&r) { return false; }
+    if (TABLES.pawn_att[1][sq].0 & wp) == 0 { return false; }
+    let mut adj = 0u64;
+    if f > 0 { adj |= FILE_MASKS[f - 1]; }
+    if f < 7 { adj |= FILE_MASKS[f + 1]; }
+    (bp & adj & (!0u64 << ((r + 1) * 8))) == 0
+}
+
+#[inline(always)]
+fn is_black_outpost(sq: usize, wp: u64, bp: u64) -> bool {
+    let (r, f) = (sq / 8, sq % 8);
+    if !(2..=4).contains(&r) { return false; }
+    if (TABLES.pawn_att[0][sq].0 & bp) == 0 { return false; }
+    let mut adj = 0u64;
+    if f > 0 { adj |= FILE_MASKS[f - 1]; }
+    if f < 7 { adj |= FILE_MASKS[f + 1]; }
+    (wp & adj & ((1u64 << (r * 8)) - 1)) == 0
+}
+
 pub fn evaluate(pos: &Position, net: &NnueNet) -> i32 {
     let mut mg = 0;
     let mut eg = 0;
@@ -155,6 +177,8 @@ pub fn evaluate(pos: &Position, net: &NnueNet) -> i32 {
     let occ = pos.occ[2];
     let not_w = !pos.occ[0];
     let not_b = !pos.occ[1];
+    let wp_all = pos.pieces[0].0;
+    let bp_all = pos.pieces[6].0;
 
     let wk = pos.pieces[5].lsb();
     let bk = pos.pieces[11].lsb();
@@ -170,7 +194,8 @@ pub fn evaluate(pos: &Position, net: &NnueNet) -> i32 {
         let s = bb.pop_lsb();
         let att = TABLES.knight[s];
         if (att.0 & b_king_zone) != 0 { w_att_units += 2; }
-        mg += 320 + KNIGHT_PST[s]; eg += 310 + KNIGHT_PST[s]; phase += 1;
+        let outpost = if is_white_outpost(s, wp_all, bp_all) { 22 } else { 0 };
+        mg += 320 + KNIGHT_PST[s] + outpost; eg += 310 + KNIGHT_PST[s] + outpost / 2; phase += 1;
     }
     bb = pos.pieces[2];
     if bb.count() >= 2 { mg += 35; eg += 50; }
@@ -179,7 +204,8 @@ pub fn evaluate(pos: &Position, net: &NnueNet) -> i32 {
         let att = bishop_attacks(s, occ);
         if (att.0 & b_king_zone) != 0 { w_att_units += 2; }
         let mob = ((att & not_w).count() as i32 - 6) * 4;
-        mg += 330 + BISHOP_PST[s] + mob; eg += 335 + BISHOP_PST[s] + mob; phase += 1;
+        let outpost = if is_white_outpost(s, wp_all, bp_all) { 14 } else { 0 };
+        mg += 330 + BISHOP_PST[s] + mob + outpost; eg += 335 + BISHOP_PST[s] + mob; phase += 1;
     }
     bb = pos.pieces[3];
     while !bb.is_empty() {
@@ -188,10 +214,11 @@ pub fn evaluate(pos: &Position, net: &NnueNet) -> i32 {
         let att = rook_attacks(s, occ);
         if (att.0 & b_king_zone) != 0 { w_att_units += 3; }
         let mob = ((att & not_w).count() as i32 - 7) * 3;
-        let open = if (pos.pieces[0].0 & FILE_MASKS[f]) == 0 {
-            if (pos.pieces[6].0 & FILE_MASKS[f]) == 0 { 22 } else { 12 }
+        let open = if (wp_all & FILE_MASKS[f]) == 0 {
+            if (bp_all & FILE_MASKS[f]) == 0 { 22 } else { 12 }
         } else { 0 };
-        mg += 500 + ROOK_PST[s] + mob + open; eg += 525 + ROOK_PST[s] + mob + open; phase += 2;
+        let doubled = if (pos.pieces[3].0 & FILE_MASKS[f]).count_ones() >= 2 { 10 } else { 0 };
+        mg += 500 + ROOK_PST[s] + mob + open + doubled; eg += 525 + ROOK_PST[s] + mob + open + doubled; phase += 2;
     }
     bb = pos.pieces[4];
     while !bb.is_empty() {
@@ -209,7 +236,8 @@ pub fn evaluate(pos: &Position, net: &NnueNet) -> i32 {
         let s = bb.pop_lsb();
         let att = TABLES.knight[s];
         if (att.0 & w_king_zone) != 0 { b_att_units += 2; }
-        mg -= 320 + KNIGHT_PST[s ^ 56]; eg -= 310 + KNIGHT_PST[s ^ 56]; phase += 1;
+        let outpost = if is_black_outpost(s, wp_all, bp_all) { 22 } else { 0 };
+        mg -= 320 + KNIGHT_PST[s ^ 56] + outpost; eg -= 310 + KNIGHT_PST[s ^ 56] + outpost / 2; phase += 1;
     }
     bb = pos.pieces[8];
     if bb.count() >= 2 { mg -= 35; eg -= 50; }
@@ -218,7 +246,8 @@ pub fn evaluate(pos: &Position, net: &NnueNet) -> i32 {
         let att = bishop_attacks(s, occ);
         if (att.0 & w_king_zone) != 0 { b_att_units += 2; }
         let mob = ((att & not_b).count() as i32 - 6) * 4;
-        mg -= 330 + BISHOP_PST[s ^ 56] + mob; eg -= 335 + BISHOP_PST[s ^ 56] + mob; phase += 1;
+        let outpost = if is_black_outpost(s, wp_all, bp_all) { 14 } else { 0 };
+        mg -= 330 + BISHOP_PST[s ^ 56] + mob + outpost; eg -= 335 + BISHOP_PST[s ^ 56] + mob; phase += 1;
     }
     bb = pos.pieces[9];
     while !bb.is_empty() {
@@ -227,10 +256,11 @@ pub fn evaluate(pos: &Position, net: &NnueNet) -> i32 {
         let att = rook_attacks(s, occ);
         if (att.0 & w_king_zone) != 0 { b_att_units += 3; }
         let mob = ((att & not_b).count() as i32 - 7) * 3;
-        let open = if (pos.pieces[6].0 & FILE_MASKS[f]) == 0 {
-            if (pos.pieces[0].0 & FILE_MASKS[f]) == 0 { 22 } else { 12 }
+        let open = if (bp_all & FILE_MASKS[f]) == 0 {
+            if (wp_all & FILE_MASKS[f]) == 0 { 22 } else { 12 }
         } else { 0 };
-        mg -= 500 + ROOK_PST[s ^ 56] + mob + open; eg -= 525 + ROOK_PST[s ^ 56] + mob + open; phase += 2;
+        let doubled = if (pos.pieces[9].0 & FILE_MASKS[f]).count_ones() >= 2 { 10 } else { 0 };
+        mg -= 500 + ROOK_PST[s ^ 56] + mob + open + doubled; eg -= 525 + ROOK_PST[s ^ 56] + mob + open + doubled; phase += 2;
     }
     bb = pos.pieces[10];
     while !bb.is_empty() {
@@ -241,46 +271,43 @@ pub fn evaluate(pos: &Position, net: &NnueNet) -> i32 {
     }
     mg -= KING_MG_PST[bk ^ 56]; eg -= KING_EG_PST[bk ^ 56];
 
-    let (wkf, wkr) = (wk % 8, wk / 8);
-    if wkr <= 1 {
-        for df in -1i32..=1 {
-            let nf = wkf as i32 + df;
-            if (0..8).contains(&nf) && (pos.pieces[0].0 & FILE_MASKS[nf as usize] & 0x0000000000FFFF00) == 0 {
-                mg -= 22;
-            }
-        }
-    }
-    let (bkf, bkr) = (bk % 8, bk / 8);
-    if bkr >= 6 {
-        for df in -1i32..=1 {
-            let nf = bkf as i32 + df;
-            if (0..8).contains(&nf) && (pos.pieces[6].0 & FILE_MASKS[nf as usize] & 0x00FFFF0000000000) == 0 {
-                mg += 22;
-            }
-        }
-    }
-    mg += (w_att_units * w_att_units * 3).min(220);
-    mg -= (b_att_units * b_att_units * 3).min(220);
-
-    for f in 0..8usize {
-        let wp_f = pos.pieces[0].0 & FILE_MASKS[f];
-        let bp_f = pos.pieces[6].0 & FILE_MASKS[f];
-        let mut adj = 0u64;
-        if f > 0 { adj |= FILE_MASKS[f - 1]; }
-        if f < 7 { adj |= FILE_MASKS[f + 1]; }
-
-        if wp_f != 0 {
-            let cnt = wp_f.count_ones() as i32;
-            if cnt > 1 { mg -= (cnt - 1) * 14; eg -= (cnt - 1) * 22; }
-            if (pos.pieces[0].0 & adj) == 0 { mg -= 15; eg -= 20; }
-        }
-        if bp_f != 0 {
-            let cnt = bp_f.count_ones() as i32;
-            if cnt > 1 { mg += (cnt - 1) * 14; eg += (cnt - 1) * 22; }
-            if (pos.pieces[6].0 & adj) == 0 { mg += 15; eg += 20; }
-        }
-    }
-
+let (wkf, wkr) = (wk % 8, wk / 8);
+if wkr <= 1 {
+for df in -1i32..=1 {
+let nf = wkf as i32 + df;
+if (0..8).contains(&nf) && (wp_all & FILE_MASKS[nf as usize] & 0x0000000000FFFF00) == 0 {
+mg -= 22;
+}
+}
+}
+let (bkf, bkr) = (bk % 8, bk / 8);
+if bkr >= 6 {
+for df in -1i32..=1 {
+let nf = bkf as i32 + df;
+if (0..8).contains(&nf) && (bp_all & FILE_MASKS[nf as usize] & 0x00FFFF0000000000) == 0 {
+mg += 22;
+}
+}
+}
+mg += (w_att_units * w_att_units * 3).min(220);
+mg -= (b_att_units * b_att_units * 3).min(220);
+for f in 0..8usize {
+let wp_f = wp_all & FILE_MASKS[f];
+let bp_f = bp_all & FILE_MASKS[f];
+let mut adj = 0u64;
+if f > 0 { adj |= FILE_MASKS[f - 1]; }
+if f < 7 { adj |= FILE_MASKS[f + 1]; }
+if wp_f != 0 {
+let cnt = wp_f.count_ones() as i32;
+if cnt > 1 { mg -= (cnt - 1) * 14; eg -= (cnt - 1) * 22; }
+if (wp_all & adj) == 0 { mg -= 15; eg -= 20; }
+}
+if bp_f != 0 {
+let cnt = bp_f.count_ones() as i32;
+if cnt > 1 { mg += (cnt - 1) * 14; eg += (cnt - 1) * 22; }
+if (bp_all & adj) == 0 { mg += 15; eg += 20; }
+}
+}
 let mut wp = pos.pieces[0];
 while !wp.is_empty() {
 let s = wp.pop_lsb();
@@ -288,12 +315,16 @@ let (r, f) = (s / 8, s % 8);
 let mut span = FILE_MASKS[f];
 if f > 0 { span |= FILE_MASKS[f - 1]; }
 if f < 7 { span |= FILE_MASKS[f + 1]; }
-if (pos.pieces[6].0 & span & (!0u64 << ((r + 1) * 8))) == 0 {
-let pb = (r as i32) * 22;
+if (bp_all & span & (!0u64 << ((r + 1) * 8))) == 0 {
+let mut pb = (r as i32) * 24;
+let mut adj = 0u64;
+if f > 0 { adj |= FILE_MASKS[f - 1]; }
+if f < 7 { adj |= FILE_MASKS[f + 1]; }
+if (wp_all & adj) != 0 { pb += (r as i32) * 8; }
 mg += pb / 2; eg += pb;
 let behind_mask = FILE_MASKS[f] & ((1u64 << s) - 1);
-if (pos.pieces[3].0 & behind_mask) != 0 { eg += 25; }
-if (pos.pieces[9].0 & behind_mask) != 0 { eg -= 25; }
+if (pos.pieces[3].0 & behind_mask) != 0 { eg += 28; }
+if (pos.pieces[9].0 & behind_mask) != 0 { eg -= 28; }
 }
 }
 let mut bp = pos.pieces[6];
@@ -303,12 +334,16 @@ let (r, f) = (s / 8, s % 8);
 let mut span = FILE_MASKS[f];
 if f > 0 { span |= FILE_MASKS[f - 1]; }
 if f < 7 { span |= FILE_MASKS[f + 1]; }
-if (pos.pieces[0].0 & span & ((1u64 << (r * 8)) - 1)) == 0 {
-let pb = ((7 - r) as i32) * 22;
+if (wp_all & span & ((1u64 << (r * 8)) - 1)) == 0 {
+let mut pb = ((7 - r) as i32) * 24;
+let mut adj = 0u64;
+if f > 0 { adj |= FILE_MASKS[f - 1]; }
+if f < 7 { adj |= FILE_MASKS[f + 1]; }
+if (bp_all & adj) != 0 { pb += ((7 - r) as i32) * 8; }
 mg -= pb / 2; eg -= pb;
 let behind_mask = FILE_MASKS[f] & (!0u64 << (s + 1));
-if (pos.pieces[9].0 & behind_mask) != 0 { eg -= 25; }
-if (pos.pieces[3].0 & behind_mask) != 0 { eg += 25; }
+if (pos.pieces[9].0 & behind_mask) != 0 { eg -= 28; }
+if (pos.pieces[3].0 & behind_mask) != 0 { eg += 28; }
 }
 }
 let pc = phase.min(24);
@@ -317,8 +352,7 @@ let stm = if pos.side == WHITE { hce } else { -hce };
 if !net.loaded {
 stm
 } else {
-// Используем 38M NNUE как позиционный корректировщик (±180 cp) поверх точного материала
-let nnue_bonus = (net.eval(pos) / 3).clamp(-180, 180);
+let nnue_bonus = (net.eval(pos) * 2 / 5).clamp(-240, 240);
 stm + nnue_bonus
 }
 }
