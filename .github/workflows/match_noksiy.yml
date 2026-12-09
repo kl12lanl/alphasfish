@@ -1,10 +1,10 @@
-name: Match AlphaFish v2.0 vs Noksiy (100 Games)
+name: Match AlphaFish v2.0 (90% NNUE) vs Tantabus Rust (100 Games)
 
 on:
   workflow_dispatch:
 
 jobs:
-  match-noksiy:
+  match-rust:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -19,25 +19,24 @@ jobs:
           RUSTFLAGS="-C target-cpu=x86-64-v3" cargo build --release
           cp target/release/custom_fish_rust ./alphafish_bin
 
-      - name: Скачиваем и компилируем nesstyx/noksiy (AVX2)
+      - name: Скачиваем и компилируем Tantabus (Rust ~2900 Elo)
         run: |
-          REPO="https://github.com""/nesstyx/noksiy.git"
-          git clone --depth 1 "$REPO" noksiy_src
-          cd noksiy_src
+          REPO="https://github.com""/Analog-Hors/tantabus.git"
+          git clone --depth 1 "$REPO" rival_src
+          cd rival_src
           RUSTFLAGS="-C target-cpu=x86-64-v3" cargo build --release
-          cp target/release/noksiy ../noksiy_bin
+          find target/release -maxdepth 1 -type f -executable -exec cp {} ../rival_bin \;
           cd ..
-          chmod +x ./noksiy_bin
+          chmod +x ./rival_bin
 
-      - name: Ставим Stockfish для книги и запускаем матч на 100 партий против Noksiy
+      - name: Ставим Stockfish для дебютной книги и запускаем матч на 100 партий
         run: |
           sudo apt-get update
           sudo apt-get install -y stockfish
           pip install chess requests
           python3 - << 'EOF'
-          import chess, chess.engine, chess.polyglot, struct, random, requests, math, os
+          import chess, chess.engine, chess.polyglot, struct, random, requests, math
 
-          # Генерируем сбалансированную дебютную книгу для честного разнообразия дебютов
           sf = chess.engine.SimpleEngine.popen_uci("/usr/games/stockfish")
           entries = {}
           openings = [
@@ -104,8 +103,8 @@ jobs:
                   self.eng.quit()
 
           my_eng = CombatEngine("./alphafish_bin")
-          noksiy_eng = chess.engine.SimpleEngine.popen_uci("./noksiy_bin")
-          print(f"[MATCH] Битва AI-движков: AlphaFish v2.0 vs {noksiy_eng.id.get('name', 'Noksiy')}", flush=True)
+          rival_eng = chess.engine.SimpleEngine.popen_uci("./rival_bin")
+          print(f"[MATCH] Битва Rust-движков: AlphaFish v2.0 (90% NNUE) vs {rival_eng.id.get('name', 'Tantabus')}", flush=True)
 
           wins = draws = losses = 0
           limit = chess.engine.Limit(time=0.1)
@@ -117,7 +116,7 @@ jobs:
                   if (board.turn == chess.WHITE) == my_white:
                       res = my_eng.play(board, limit)
                   else:
-                      res = noksiy_eng.play(board, limit)
+                      res = rival_eng.play(board, limit)
                   board.push(res.move)
 
               res_str = board.result(claim_draw=True)
@@ -131,14 +130,14 @@ jobs:
                   draws += 1
 
               if g % 20 == 0:
-                  print(f"[Партий: {g}/100] Счёт AlphaFish vs Noksiy: +{wins} ={draws} -{losses}", flush=True)
+                  print(f"[Партий: {g}/100] Счёт AlphaFish vs Tantabus: +{wins} ={draws} -{losses}", flush=True)
 
           score = (wins + 0.5 * draws) / 100.0
           elo_diff = -400 * math.log10(1.0 / min(max(score, 0.01), 0.99) - 1.0)
-          print("\n=== ИТОГ 100 ПАРТИЙ (ALPHAFISH v2.0 vs NOKSIY) ===")
+          print("\n=== ИТОГ 100 ПАРТИЙ (ALPHAFISH 90% NNUE vs TANTABUS RUST) ===")
           print(f"Побед: {wins} | Ничьих: {draws} | Поражений: {losses}")
-          print(f"Разница Эло относительно Noksiy: {elo_diff:+.1f}")
+          print(f"Разница Эло: {elo_diff:+.1f} | Ориентировочный рейтинг: ~{int(2900 + elo_diff)} Эло")
           book_reader.close()
           my_eng.quit()
-          noksiy_eng.quit()
+          rival_eng.quit()
           EOF
