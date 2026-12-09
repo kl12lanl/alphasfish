@@ -115,6 +115,7 @@ impl<'a> Searcher<'a> {
 
         let static_eval = if !in_chk { evaluate(self.pos, self.net) } else { 0 };
         if ply < 64 { self.eval_stack[ply] = static_eval; }
+        let improving = !in_chk && ply >= 2 && static_eval > self.eval_stack[ply - 2];
 
         if excluded == Move::NULL && !in_chk && ply > 0 && depth <= 3 && beta.abs() < 80000 && static_eval - 115 * depth >= beta {
             return static_eval;
@@ -194,7 +195,8 @@ impl<'a> Searcher<'a> {
 
             let mut sc;
             if legal >= 4 && depth >= 3 && !in_chk && !is_cap && m.promo() == 0 && ext == 0 {
-                let r = if legal >= 10 && depth >= 4 { 3 } else { 2 };
+                let mut r = if legal >= 10 && depth >= 4 { 3 } else { 2 };
+                if !improving && legal >= 6 && depth >= 4 { r += 1; }
                 sc = -self.alphabeta(depth - r, -alpha - 1, -alpha, ply + 1, true, Move::NULL, moved_p, to_sq);
                 if sc > alpha && !self.stop {
                     sc = -self.alphabeta(next_depth, -beta, -alpha, ply + 1, true, Move::NULL, moved_p, to_sq);
@@ -257,12 +259,10 @@ impl<'a> Searcher<'a> {
             if !self.pos.in_check(self.pos.side ^ 1) {
                 root_moves[root_len] = m;
                 root_len += 1;
-            }
-            self.pos.unmake_move(m, u);
-        }
-
-        if root_len == 0 { return (Move::NULL, 0, 0); }
-
+}
+self.pos.unmake_move(m, u);
+}
+if root_len == 0 { return (Move::NULL, 0, 0); }
 let mut best_move = root_moves[0];
 let mut best_score = 0;
 let mut reached = 1;
