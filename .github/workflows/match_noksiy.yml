@@ -1,10 +1,10 @@
-name: Match AlphaFish v2.0 vs Fruit (~2650 Elo)
+name: Match AlphaFish v2.0 vs GNU Chess (~2450-2500 Elo)
 
 on:
   workflow_dispatch:
 
 jobs:
-  match-fruit:
+  match-gnuchess:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -19,14 +19,13 @@ jobs:
           RUSTFLAGS="-C target-cpu=x86-64-v3" cargo build --release
           cp target/release/custom_fish_rust ./alphafish_bin
 
-      - name: Устанавливаем Fruit (~2650 Elo) и Stockfish для дебютной книги
+      - name: Устанавливаем GNU Chess (~2450-2500 Elo) и Stockfish для дебютной книги
         run: |
           sudo apt-get update
-          sudo apt-get install -y stockfish fruit
+          sudo apt-get install -y stockfish gnuchess
           pip install chess requests
-          ln -sf /usr/games/fruit ./rival_bin
 
-      - name: Запускаем матч на 100 партий против Fruit (~2650 Elo)
+      - name: Запускаем матч на 100 партий против GNU Chess (~2450-2500 Elo)
         run: |
           python3 - << 'EOF'
           import chess, chess.engine, chess.polyglot, struct, random, requests, math
@@ -97,8 +96,8 @@ jobs:
                   self.eng.quit()
 
           my_eng = CombatEngine("./alphafish_bin")
-          rival_eng = chess.engine.SimpleEngine.popen_uci("./rival_bin")
-          rival_name = rival_eng.id.get("name", "Fruit 2.1")
+          rival_eng = chess.engine.SimpleEngine.popen_uci(["/usr/games/gnuchess", "--uci"])
+          rival_name = rival_eng.id.get("name", "GNU Chess 6 (~2475 Elo)")
           print(f"[MATCH] Битва движков: AlphaFish v2.0 vs {rival_name}", flush=True)
 
           wins = draws = losses = 0
@@ -131,7 +130,7 @@ jobs:
           elo_diff = -400 * math.log10(1.0 / min(max(score, 0.01), 0.99) - 1.0)
           print(f"\n=== ИТОГ 100 ПАРТИЙ (ALPHAFISH v2.0 vs {rival_name}) ===")
           print(f"Побед: {wins} | Ничьих: {draws} | Поражений: {losses}")
-          print(f"Разница Эло: {elo_diff:+.1f} | Ориентировочный рейтинг (от базы Fruit ~2650): ~{int(2650 + elo_diff)} Эло")
+          print(f"Разница Эло: {elo_diff:+.1f} | Итоговый рейтинг (от базы GNU Chess ~2475): ~{int(2475 + elo_diff)} Эло")
           book_reader.close()
           my_eng.quit()
           rival_eng.quit()
