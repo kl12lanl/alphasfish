@@ -43,19 +43,23 @@ impl MoveList {
     }
 }
 
-const MVV_LVA: [[i32; 12]; 12] = [,
- ,
- ,
- ,
- ,
- ,
- ,
- ,
- ,
- ,
- ,
- ,
-];
+#[inline(always)]
+const fn piece_order_val(p: usize) -> i32 {
+    match p {
+        0 | 6 => 10,
+        1 | 7 => 20,
+        2 | 8 => 30,
+        3 | 9 => 40,
+        4 | 10 => 50,
+        5 | 11 => 60,
+        _ => 0,
+    }
+}
+
+#[inline(always)]
+const fn mvv_lva(attacker: usize, victim: usize) -> i32 {
+    piece_order_val(victim) + 6 - (piece_order_val(attacker) / 10)
+}
 
 impl Position {
     pub fn generate_moves(&self, list: &mut MoveList, caps_only: bool, tt_move: Move, k1: Move, k2: Move, history: &[[i32; 64]; 12]) {
@@ -74,7 +78,7 @@ impl Position {
                 2_000_000
             } else if is_cap {
                 let v = if victim != NONE { victim as usize } else { 0 };
-                1_000_000 + MVV_LVA[attacker][v] * 100
+                1_000_000 + mvv_lva(attacker, v) * 100
             } else if m.promo() == 4 || m.promo() == 10 {
                 950_000
             } else if m == k1 {
