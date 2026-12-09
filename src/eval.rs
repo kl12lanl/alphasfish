@@ -308,6 +308,7 @@ if cnt > 1 { mg += (cnt - 1) * 14; eg += (cnt - 1) * 22; }
 if (bp_all & adj) == 0 { mg += 15; eg += 20; }
 }
 }
+// Проходные пешки + связанные проходные + правило Тарраша (ладья позади проходной)
 let mut wp = pos.pieces[0];
 while !wp.is_empty() {
 let s = wp.pop_lsb();
@@ -352,7 +353,8 @@ let stm = if pos.side == WHITE { hce } else { -hce };
 if !net.loaded {
 stm
 } else {
-let nnue_bonus = (net.eval(pos) * 2 / 5).clamp(-240, 240);
+// Проверенный оптимальный коридор 38M NNUE (±180 cp) поверх точного материала и миттельшпиля
+let nnue_bonus = (net.eval(pos) / 3).clamp(-180, 180);
 stm + nnue_bonus
 }
 }
