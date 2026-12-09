@@ -266,6 +266,7 @@ impl<'a> Searcher<'a> {
 let mut best_move = root_moves[0];
 let mut best_score = 0;
 let mut reached = 1;
+let mut stable_iters = 0;
 for d in 1..=max_depth {
 let mut delta = 55;
 let mut alpha = if d >= 4 { (best_score - delta).max(-100000) } else { -100000 };
@@ -304,6 +305,11 @@ delta *= 2;
 beta = (beta + delta).min(100000);
 delta *= 2;
 } else {
+if cur_best == best_move {
+stable_iters += 1;
+} else {
+stable_iters = 0;
+}
 best_move = cur_best;
 best_score = cur_a;
 reached = d;
@@ -312,6 +318,11 @@ break;
 }
 }
 if self.stop { break; }
+if self.max_nodes == 0 && d >= 6 && stable_iters >= 4 {
+if self.start_time.elapsed().as_millis() >= (self.time_limit_ms * 55) / 100 {
+break;
+}
+}
 }
 (best_move, best_score, reached)
 }
