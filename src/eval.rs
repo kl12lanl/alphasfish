@@ -317,7 +317,8 @@ let stm = if pos.side == WHITE { hce } else { -hce };
 if !net.loaded {
 stm
 } else {
-let nnue = net.eval(pos).clamp(-2500, 2500);
-(nnue * 9 + stm) / 10
+// Используем 38M NNUE как позиционный корректировщик (±180 cp) поверх точного материала
+let nnue_bonus = (net.eval(pos) / 3).clamp(-180, 180);
+stm + nnue_bonus
 }
 }
