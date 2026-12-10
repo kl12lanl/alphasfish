@@ -3,7 +3,6 @@ use crate::eval::{evaluate, NnueNet};
 use crate::movegen::MoveList;
 use crate::pos::{Move, Position, NONE};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
@@ -269,7 +268,8 @@ impl<'a> Searcher<'a> {
             if ply > 0 && depth >= 7 && m == tt_move && excluded == Move::NULL
                 && (tt_depth as i32) >= depth - 3 && (tt_flag == 1 || tt_flag == 3) && tt_score.abs() < 80000
             {
-let sing_beta = tt_score - depth * 2;
+                let sing_beta = tt_score - depth * 2;
+
 let sing_sc = self.alphabeta((depth - 1) / 2, sing_beta - 1, sing_beta, ply, false, m, prev_p, prev_to);
 if sing_sc < sing_beta {
 ext = 1;
@@ -423,28 +423,27 @@ break;
 }
 pub fn search_smp(
 pos: &mut Position,
-net: &Arc,
-tt: &Arc,
+net: &NnueNet,
+tt: &AtomicTT,
 threads: usize,
 max_depth: i32,
 limit_ms: u128,
 max_nodes: u64,
 ) -> (Move, i32, i32, u64) {
-let global_stop = Arc::new(AtomicBool::new(false));
+let global_stop = AtomicBool::new(false);
 let t0 = Instant::now();
 let num_threads = threads.clamp(1, 64);
+thread::scope(|scope| {
 let mut handles = Vec::with_capacity(num_threads - 1);
 for tid in 1..num_threads {
 let mut p_clone = pos.clone();
-let net_c = Arc::clone(net);
-let tt_c = Arc::clone(tt);
-let stop_c = Arc::clone(&global_stop);
+let stop_ref = &global_stop;
 let offset = (tid % 2) as i32;
-handles.push(thread::spawn(move || {
+handles.push(scope.spawn(move || {
 let mut s = Searcher {
 pos: &mut p_clone,
-net: &net_c,
-tt: &tt_c,
+net,
+tt,
 killers: [[Move::NULL; 2]; 64],
 history: [[0; 64]; 12],
 countermoves: [[Move::NULL; 64]; 12],
@@ -454,7 +453,7 @@ max_nodes: 0,
 start_time: t0,
 time_limit_ms: limit_ms,
 stop: false,
-global_stop: &stop_c,
+global_stop: stop_ref,
 is_main: false,
 };
 s.search_root(max_depth, offset);
@@ -486,4 +485,5 @@ total_nodes += n;
 }
 }
 (best_mv, score, depth, total_nodes)
+})
 }
