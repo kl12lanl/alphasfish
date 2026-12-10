@@ -1,10 +1,10 @@
 use crate::eval::NnueNet;
 use crate::movegen::MoveList;
 use crate::pos::{Move, Position};
-use crate::search::{Searcher, TTEntry, TT_SIZE};
+use crate::search::{AtomicTT, Searcher, DEFAULT_TT_ENTRIES};
 use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
@@ -46,12 +46,13 @@ fn pack_position(pos: &Position, score_stm: i32, out: &mut Vec<u8>) {
     }
 }
 
-fn play_binary_game(net: &NnueNet, tt: &mut Vec<TTEntry>, rng: &mut Rng, max_nodes: u64, buf: &mut Vec<u8>) -> usize {
+fn play_binary_game(net: &NnueNet, tt: &AtomicTT, rng: &mut Rng, max_nodes: u64, buf: &mut Vec<u8>) -> usize {
     let mut pos = Position::startpos();
-    tt.fill(TTEntry::default());
+    tt.clear();
     let empty_hist = [[0i32; 64]; 12];
     let mut list = MoveList::new();
     let mut legal = [Move::NULL; 256];
+    let stop_flag = AtomicBool::new(false);
 
     for _ in 0..6 {
         pos.generate_moves(&mut list, false, Move::NULL, Move::NULL, Move::NULL, &empty_hist);
@@ -86,9 +87,11 @@ fn play_binary_game(net: &NnueNet, tt: &mut Vec<TTEntry>, rng: &mut Rng, max_nod
             start_time: Instant::now(),
             time_limit_ms: 200,
             stop: false,
+            global_stop: &stop_flag,
+            is_main: true,
         };
 
-        let (best_mv, score, _) = searcher.search_root(6);
+        let (best_mv, score, _) = searcher.search_root(6, 0);
         if best_mv == Move::NULL { break; }
 
         if ply >= 2 && !pos.in_check(pos.side) && score.abs() < 2500 {
@@ -112,13 +115,13 @@ pub fn run_native_selfplay(total_games: usize, threads: usize, out_bin: &str) {
         let cnt = Arc::clone(&counter);
         handles.push(thread::spawn(move || {
             let net = NnueNet::load("custom_net.nnue");
-            let mut tt = vec![TTEntry::default(); TT_SIZE];
+            let tt = AtomicTT::new(DEFAULT_TT_ENTRIES);
             let mut rng = Rng(0x9E3779B97F4A7C15u64 ^ ((tid as u64 + 1) * 7919));
             let mut local_buf = Vec::with_capacity(per_thread * 2500);
             let mut total_pos = 0;
 
             for _ in 0..per_thread {
-                total_pos += play_binary_game(&net, &mut tt, &mut rng, 1500, &mut local_buf);
+                total_pos += play_binary_game(&net, &tt, &mut rng, 1500, &mut local_buf);
                 let done = cnt.fetch_add(1, Ordering::Relaxed) + 1;
                 if done % 2500 == 0 {
                     println!("  [Прогресс] Партий: {}/{} | Скорость: {:.1} партий/сек", done, total_games, done as f64 / t0.elapsed().as_secs_f64());
@@ -138,4 +141,3 @@ pub fn run_native_selfplay(total_games: usize, threads: usize, out_bin: &str) {
     }
     writer.flush().unwrap();
     println!("[ГОТОВО!] {} партий ({} позиций) за {:.1} сек!", total_games, all_pos, t0.elapsed().as_secs_f64());
-}
