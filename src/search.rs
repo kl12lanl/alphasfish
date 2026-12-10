@@ -9,9 +9,6 @@ use std::time::Instant;
 
 pub const DEFAULT_TT_ENTRIES: usize = 1 << 20;
 
-pub type NetArc = Arc<NnueNet>;
-pub type TTArc = Arc<AtomicTT>;
-
 pub struct AtomicTT {
     pub keys: Vec<AtomicU64>,
     pub data: Vec<AtomicU64>,
@@ -270,8 +267,8 @@ impl<'a> Searcher<'a> {
             let mut ext = if (moved_p == 0 && to_r == 6) || (moved_p == 6 && to_r == 1) { 1 } else { 0 };
 
             if ply > 0 && depth >= 7 && m == tt_move && excluded == Move::NULL
-&& (tt_depth as i32) >= depth - 3 && (tt_flag == 1 || tt_flag == 3) && tt_score.abs() < 80000
-{
+                && (tt_depth as i32) >= depth - 3 && (tt_flag == 1 || tt_flag == 3) && tt_score.abs() < 80000
+            {
 let sing_beta = tt_score - depth * 2;
 let sing_sc = self.alphabeta((depth - 1) / 2, sing_beta - 1, sing_beta, ply, false, m, prev_p, prev_to);
 if sing_sc < sing_beta {
@@ -426,8 +423,8 @@ break;
 }
 pub fn search_smp(
 pos: &mut Position,
-net: &NetArc,
-tt: &TTArc,
+net: &Arc,
+tt: &Arc,
 threads: usize,
 max_depth: i32,
 limit_ms: u128,
