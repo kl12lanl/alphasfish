@@ -1,4 +1,4 @@
-use crate::bb::{bishop_attacks, rook_attacks, Bitboard, TABLES};
+use crate::bb::{bishop_attacks, queen_attacks, rook_attacks, Bitboard, TABLES};
 
 pub const WHITE: usize = 0;
 pub const BLACK: usize = 1;
@@ -25,65 +25,80 @@ impl Move {
     pub const fn flag(self) -> u8 { ((self.0 >> 16) & 0xF) as u8 }
 
     pub fn to_uci(self) -> String {
-        if self.0 == 0 { return "0000".to_string(); }
-        let f1 = (b'a' + (self.from() % 8) as u8) as char;
-        let r1 = (b'1' + (self.from() / 8) as u8) as char;
-        let f2 = (b'a' + (self.to() % 8) as u8) as char;
-        let r2 = (b'1' + (self.to() / 8) as u8) as char;
-        let p = match self.promo() {
-            4 | 10 => "q",
-            3 | 9 => "r",
-            2 | 8 => "b",
-            1 | 7 => "n",
-            _ => "",
-        };
-        format!("{}{}{}{}{}", f1, r1, f2, r2, p)
+        if self == Self::NULL { return "0000".to_string(); }
+        let (f1, r1) = ((self.from() % 8) as u8 + b'a', (self.from() / 8) as u8 + b'1');
+        let (f2, r2) = ((self.to() % 8) as u8 + b'a', (self.to() / 8) as u8 + b'1');
+        let mut s = format!("{}{}{}{}", f1 as char, r1 as char, f2 as char, r2 as char);
+        match self.promo() {
+            1 | 7 => s.push('n'),
+            2 | 8 => s.push('b'),
+            3 | 9 => s.push('r'),
+            4 | 10 => s.push('q'),
+            _ => {}
+        }
+        s
     }
 }
 
-#[derive(Copy, Clone)]
-pub struct Undo {
-    pub captured: u8,
-    pub castle: u8,
-    pub ep: i8,
-    pub hash: u64,
-}
-
 pub struct Zobrist {
-    pub pieces: [[u64; 64]; 12],
+    pub psq: [[u64; 64]; 12],
+    pub side: u64,
     pub castle: [u64; 16],
     pub ep: [u64; 64],
-    pub side: u64,
 }
 
 impl Zobrist {
     pub const fn new() -> Self {
-        let mut s: u64 = 0x9E3779B97F4A7C15;
-        macro_rules! next {
+        let mut psq = [[0u64; 64]; 12];
+        let mut castle = [0u64; 16];
+        let mut ep = [0u64; 64];
+        let mut seed: u64 = 0x98F107;
+
+        macro_rules! next_rand {
             () => {{
-                s ^= s << 13; s ^= s >> 7; s ^= s << 17; s
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed
             }};
         }
-        let mut pieces = [[0u64; 64]; 12];
+
         let mut p = 0;
         while p < 12 {
-            let mut sq = 0;
-            while sq < 64 { pieces[p][sq] = next!(); sq += 1; }
+            let mut s = 0;
+            while s < 64 {
+                psq[p][s] = next_rand!();
+                s += 1;
+            }
             p += 1;
         }
-        let mut castle = [0u64; 16];
         let mut c = 0;
-        while c < 16 { castle[c] = next!(); c += 1; }
-        let mut ep = [0u64; 64];
+        while c < 16 {
+            castle[c] = next_rand!();
+            c += 1;
+        }
         let mut e = 0;
-        while e < 64 { ep[e] = next!(); e += 1; }
-        let side = next!();
-        Self { pieces, castle, ep, side }
+        while e < 64 {
+            ep[e] = next_rand!();
+            e += 1;
+        }
+        let side = next_rand!();
+        Self { psq, side, castle, ep }
     }
 }
 
 pub static ZOBRIST: Zobrist = Zobrist::new();
 
+#[derive(Copy, Clone)]
+pub struct Undo {
+    pub cap: u8,
+    pub castle: u8,
+    pub ep: i8,
+    pub halfmove: u16,
+    pub hash: u64,
+}
+
+#[derive(Clone)]
 pub struct Position {
     pub pieces: [Bitboard; 12],
     pub occ: [Bitboard; 3],
@@ -91,10 +106,21 @@ pub struct Position {
     pub side: usize,
     pub castle: u8,
     pub ep: i8,
+    pub halfmove: u16,
     pub hash: u64,
-    pub history_hash: [u64; 512],
-    pub hist_len: usize,
+    pub history: Vec<u64>,
 }
+
+const CASTLE_MASK: [u8; 64] = [
+    13, 15, 15, 15, 12, 15, 15, 14,
+    15, 15, 15, 15, 15, 15, 15, 15,
+    15, 15, 15, 15, 15, 15, 15, 15,
+    15, 15, 15, 15, 15, 15, 15, 15,
+    15, 15, 15, 15, 15, 15, 15, 15,
+    15, 15, 15, 15, 15, 15, 15, 15,
+    15, 15, 15, 15, 15, 15, 15, 15,
+     7, 15, 15, 15,  3, 15, 15, 11,
+];
 
 impl Position {
     pub fn startpos() -> Self {
@@ -105,85 +131,84 @@ impl Position {
             side: WHITE,
             castle: 15,
             ep: -1,
+            halfmove: 0,
             hash: 0,
-            history_hash: [0; 512],
-            hist_len: 0,
+            history: Vec::with_capacity(256),
         };
         pos.load_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
         pos
-    }
-
-    pub fn put_piece(&mut self, p: u8, sq: usize) {
-        let b = Bitboard::from_sq(sq);
-        self.pieces[p as usize] |= b;
-        self.occ[(p / 6) as usize] |= b;
-        self.occ[2] |= b;
-        self.board[sq] = p;
-        self.hash ^= ZOBRIST.pieces[p as usize][sq];
-    }
-
-    pub fn remove_piece(&mut self, sq: usize) -> u8 {
-        let p = self.board[sq];
-        if p != NONE {
-            let b = Bitboard::from_sq(sq);
-            self.pieces[p as usize] ^= b;
-            self.occ[(p / 6) as usize] ^= b;
-            self.occ[2] ^= b;
-            self.board[sq] = NONE;
-            self.hash ^= ZOBRIST.pieces[p as usize][sq];
-        }
-        p
     }
 
     pub fn load_fen(&mut self, fen: &str) {
         self.pieces = [Bitboard::EMPTY; 12];
         self.occ = [Bitboard::EMPTY; 3];
         self.board = [NONE; 64];
-        self.hash = 0;
-        self.hist_len = 0;
+        self.castle = 0;
+        self.ep = -1;
+        self.halfmove = 0;
+        self.history.clear();
 
         let parts: Vec<&str> = fen.split_whitespace().collect();
-        let mut r = 7i32;
-        let mut f = 0i32;
-        for ch in parts.first().unwrap_or(&"").chars() {
-            if ch == '/' { r -= 1; f = 0; }
-            else if let Some(d) = ch.to_digit(10) { f += d as i32; }
-            else {
+        if parts.is_empty() { return; }
+
+        let mut r = 7usize;
+        let mut f = 0usize;
+        for ch in parts[0].chars() {
+            if ch == '/' {
+                r = r.saturating_sub(1);
+                f = 0;
+            } else if let Some(d) = ch.to_digit(10) {
+                f += d as usize;
+            } else {
                 let p = match ch {
                     'P' => 0, 'N' => 1, 'B' => 2, 'R' => 3, 'Q' => 4, 'K' => 5,
                     'p' => 6, 'n' => 7, 'b' => 8, 'r' => 9, 'q' => 10, 'k' => 11,
-                    _ => NONE,
+                    _ => continue,
                 };
-                if p != NONE && (0..8).contains(&r) && (0..8).contains(&f) {
-                    self.put_piece(p, (r * 8 + f) as usize);
-                }
+                let sq = r * 8 + f;
+                let bb = Bitboard::from_sq(sq);
+                self.pieces[p] |= bb;
+                let c = if p < 6 { WHITE } else { BLACK };
+                self.occ[c] |= bb;
+                self.occ[2] |= bb;
+                self.board[sq] = p as u8;
                 f += 1;
             }
         }
+
         self.side = if parts.get(1) == Some(&"b") { BLACK } else { WHITE };
-        if self.side == BLACK { self.hash ^= ZOBRIST.side; }
-
-        self.castle = 0;
-        if let Some(c) = parts.get(2) {
-            if c.contains('K') { self.castle |= 1; }
-            if c.contains('Q') { self.castle |= 2; }
-            if c.contains('k') { self.castle |= 4; }
-            if c.contains('q') { self.castle |= 8; }
-        }
-        self.hash ^= ZOBRIST.castle[self.castle as usize];
-
-        self.ep = -1;
-        if let Some(ep_s) = parts.get(3) {
-            if ep_s.len() == 2 {
-                let bytes = ep_s.as_bytes();
-                let ef = (bytes[0] as i8) - (b'a' as i8);
-                let er = (bytes[1] as i8) - (b'1' as i8);
-                if (0..8).contains(&ef) && (0..8).contains(&er) {
-                    self.ep = er * 8 + ef;
-                    self.hash ^= ZOBRIST.ep[self.ep as usize];
+        if let Some(&c_str) = parts.get(2) {
+            for ch in c_str.chars() {
+                match ch {
+                    'K' => self.castle |= 1,
+                    'Q' => self.castle |= 2,
+                    'k' => self.castle |= 4,
+                    'q' => self.castle |= 8,
+                    _ => {}
                 }
             }
         }
+        if let Some(&ep_str) = parts.get(3) {
+            if ep_str.len() >= 2 && ep_str != "-" {
+                let b = ep_str.as_bytes();
+                let ef = b[0].wrapping_sub(b'a') as usize;
+                let er = b[1].wrapping_sub(b'1') as usize;
+                if ef < 8 && er < 8 { self.ep = (er * 8 + ef) as i8; }
+            }
+        }
+        if let Some(&hm) = parts.get(4) {
+            self.halfmove = hm.parse().unwrap_or(0);
+        }
+
+        let mut h = 0u64;
+        for sq in 0..64 {
+            let p = self.board[sq];
+            if p != NONE { h ^= ZOBRIST.psq[p as usize][sq]; }
+        }
+        if self.side == BLACK { h ^= ZOBRIST.side; }
+        h ^= ZOBRIST.castle[self.castle as usize];
+        if self.ep != -1 { h ^= ZOBRIST.ep[self.ep as usize]; }
+        self.hash = h;
     }
 
     #[inline(always)]
@@ -201,137 +226,140 @@ impl Position {
     }
 
     #[inline(always)]
-    pub fn in_check(&self, s: usize) -> bool {
-        let k_bb = self.pieces[s * 6 + 5];
-        !k_bb.is_empty() && self.is_attacked(k_bb.lsb(), s ^ 1)
-    }
-
-    pub fn make_move(&mut self, m: Move) -> Undo {
-        let undo = Undo { captured: self.board[m.to()], castle: self.castle, ep: self.ep, hash: self.hash };
-        if self.hist_len < 512 {
-            self.history_hash[self.hist_len] = self.hash;
-            self.hist_len += 1;
-        }
-
-        if self.ep != -1 { self.hash ^= ZOBRIST.ep[self.ep as usize]; self.ep = -1; }
-        self.hash ^= ZOBRIST.castle[self.castle as usize];
-
-        let from = m.from();
-        let to = m.to();
-        let flag = m.flag();
-        let p = self.remove_piece(from);
-        if undo.captured != NONE { self.remove_piece(to); }
-
-        if flag == 2 {
-            let cap_sq = if self.side == WHITE { to - 8 } else { to + 8 };
-            self.remove_piece(cap_sq);
-        } else if flag == 3 {
-            self.ep = if self.side == WHITE { (from + 8) as i8 } else { (from - 8) as i8 };
-            self.hash ^= ZOBRIST.ep[self.ep as usize];
-        } else if flag == 1 {
-            match to {
-                6 => { let r = self.remove_piece(7); self.put_piece(r, 5); }
-                2 => { let r = self.remove_piece(0); self.put_piece(r, 3); }
-                62 => { let r = self.remove_piece(63); self.put_piece(r, 61); }
-                58 => { let r = self.remove_piece(56); self.put_piece(r, 59); }
-                _ => {}
-            }
-        }
-
-        let placed = if m.promo() != 0 { m.promo() } else { p };
-        self.put_piece(placed, to);
-
-        const CASTLE_MASK: [u8; 64] = [
-            13, 15, 15, 15, 12, 15, 15, 14,
-            15, 15, 15, 15, 15, 15, 15, 15,
-            15, 15, 15, 15, 15, 15, 15, 15,
-            15, 15, 15, 15, 15, 15, 15, 15,
-            15, 15, 15, 15, 15, 15, 15, 15,
-            15, 15, 15, 15, 15, 15, 15, 15,
-            15, 15, 15, 15, 15, 15, 15, 15,
-             7, 15, 15, 15,  3, 15, 15, 11,
-        ];
-        self.castle &= CASTLE_MASK[from] & CASTLE_MASK[to];
-        self.hash ^= ZOBRIST.castle[self.castle as usize];
-        self.side ^= 1;
-        self.hash ^= ZOBRIST.side;
-        undo
-    }
-
-    pub fn unmake_move(&mut self, m: Move, u: Undo) {
-        self.side ^= 1;
-        self.castle = u.castle;
-        self.ep = u.ep;
-        if self.hist_len > 0 { self.hist_len -= 1; }
-
-        let from = m.from();
-        let to = m.to();
-        let flag = m.flag();
-        let placed = self.remove_piece(to);
-        let orig = if m.promo() != 0 { if self.side == WHITE { 0 } else { 6 } } else { placed };
-        self.put_piece(orig, from);
-
-        if u.captured != NONE { self.put_piece(u.captured, to); }
-        if flag == 2 {
-            let cap_sq = if self.side == WHITE { to - 8 } else { to + 8 };
-            self.put_piece(if self.side == WHITE { 6 } else { 0 }, cap_sq);
-        } else if flag == 1 {
-            match to {
-                6 => { let r = self.remove_piece(5); self.put_piece(r, 7); }
-                2 => { let r = self.remove_piece(3); self.put_piece(r, 0); }
-                62 => { let r = self.remove_piece(61); self.put_piece(r, 63); }
-                58 => { let r = self.remove_piece(59); self.put_piece(r, 56); }
-                _ => {}
-            }
-        }
-        self.hash = u.hash;
+    pub fn in_check(&self, side: usize) -> bool {
+        let k_bb = self.pieces[side * 6 + 5];
+        if k_bb.is_empty() { return true; }
+        self.is_attacked(k_bb.lsb(), side ^ 1)
     }
 
     #[inline(always)]
     pub fn is_repetition(&self) -> bool {
-        if self.hist_len < 4 { return false; }
-        let mut i = self.hist_len - 2;
-        loop {
-if self.history_hash[i] == self.hash { return true; }
-if i < 2 { break; }
-i -= 2;
+        let len = self.history.len();
+        let lim = (self.halfmove as usize).min(len);
+        let mut i = 2;
+        while i <= lim {
+            if self.history[len - i] == self.hash { return true; }
+            i += 2;
+        }
+        false
+    }
+
+    pub fn make_move(&mut self, m: Move) -> Undo {
+        let (from, to, promo, flag) = (m.from(), m.to(), m.promo(), m.flag());
+        let p = self.board[from] as usize;
+        let cap = self.board[to];
+        let us = self.side;
+        let them = us ^ 1;
+
+        let undo = Undo { cap, castle: self.castle, ep: self.ep, halfmove: self.halfmove, hash: self.hash };
+        self.history.push(self.hash);
+
+        if self.ep != -1 { self.hash ^= ZOBRIST.ep[self.ep as usize]; }
+        self.hash ^= ZOBRIST.castle[self.castle as usize];
+        self.ep = -1;
+
+        let from_bb = Bitboard::from_sq(from);
+        let to_bb = Bitboard::from_sq(to);
+
+        self.pieces[p] ^= from_bb;
+        self.occ[us] ^= from_bb;
+        self.occ[2] ^= from_bb;
+        self.board[from] = NONE;
+        self.hash ^= ZOBRIST.psq[p][from];
+
+        if cap != NONE {
+            self.pieces[cap as usize] ^= to_bb;
+            self.occ[them] ^= to_bb;
+            self.occ[2] ^= to_bb;
+            self.hash ^= ZOBRIST.psq[cap as usize][to];
+        } else if flag == 2 {
+            let cap_sq = if us == WHITE { to - 8 } else { to + 8 };
+            let ep_p = if us == WHITE { 6 } else { 0 };
+            let c_bb = Bitboard::from_sq(cap_sq);
+            self.pieces[ep_p] ^= c_bb;
+            self.occ[them] ^= c_bb;
+            self.occ[2] ^= c_bb;
+            self.board[cap_sq] = NONE;
+            self.hash ^= ZOBRIST.psq[ep_p][cap_sq];
+        }
+
+        let placed = if promo != 0 { promo as usize } else { p };
+        self.pieces[placed] |= to_bb;
+        self.occ[us] |= to_bb;
+        self.occ[2] |= to_bb;
+        self.board[to] = placed as u8;
+        self.hash ^= ZOBRIST.psq[placed][to];
+
+        if flag == 1 {
+            let (rf, rt) = match to {
+                6 => (7, 5), 2 => (0, 3), 62 => (63, 61), 58 => (56, 59), _ => (0, 0),
+            };
+            let rp = us * 6 + 3;
+            let r_mask = Bitboard::from_sq(rf) | Bitboard::from_sq(rt);
+            self.pieces[rp] ^= r_mask;
+            self.occ[us] ^= r_mask;
+            self.occ[2] ^= r_mask;
+            self.board[rf] = NONE;
+            self.board[rt] = rp as u8;
+            self.hash ^= ZOBRIST.psq[rp][rf] ^ ZOBRIST.psq[rp][rt];
+        } else if flag == 3 {
+            self.ep = (if us == WHITE { from + 8 } else { from - 8 }) as i8;
+            self.hash ^= ZOBRIST.ep[self.ep as usize];
+        }
+
+        self.castle &= CASTLE_MASK[from] & CASTLE_MASK[to];
+        self.hash ^= ZOBRIST.castle[self.castle as usize];
+self.halfmove = if p == 0 || p == 6 || cap != NONE { 0 } else { self.halfmove + 1 };
+self.side ^= 1;
+self.hash ^= ZOBRIST.side;
+undo
 }
-false
+pub fn unmake_move(&mut self, m: Move, u: Undo) {
+self.side ^= 1;
+self.castle = u.castle;
+self.ep = u.ep;
+self.halfmove = u.halfmove;
+self.hash = u.hash;
+self.history.pop();
+let (from, to, promo, flag) = (m.from(), m.to(), m.promo(), m.flag());
+let us = self.side;
+let them = us ^ 1;
+let placed = self.board[to] as usize;
+let orig_p = if promo != 0 { us * 6 } else { placed };
+let from_bb = Bitboard::from_sq(from);
+let to_bb = Bitboard::from_sq(to);
+self.pieces[placed] ^= to_bb;
+self.occ[us] ^= to_bb;
+self.occ[2] ^= to_bb;
+self.board[to] = NONE;
+self.pieces[orig_p] |= from_bb;
+self.occ[us] |= from_bb;
+self.occ[2] |= from_bb;
+self.board[from] = orig_p as u8;
+if u.cap != NONE {
+self.pieces[u.cap as usize] |= to_bb;
+self.occ[them] |= to_bb;
+self.occ[2] |= to_bb;
+self.board[to] = u.cap;
+} else if flag == 2 {
+let cap_sq = if us == WHITE { to - 8 } else { to + 8 };
+let ep_p = if us == WHITE { 6 } else { 0 };
+let c_bb = Bitboard::from_sq(cap_sq);
+self.pieces[ep_p] |= c_bb;
+self.occ[them] |= c_bb;
+self.occ[2] |= c_bb;
+self.board[cap_sq] = ep_p as u8;
+} else if flag == 1 {
+let (rf, rt) = match to {
+6 => (7, 5), 2 => (0, 3), 62 => (63, 61), 58 => (56, 59), _ => (0, 0),
+};
+let rp = us * 6 + 3;
+let r_mask = Bitboard::from_sq(rf) | Bitboard::from_sq(rt);
+self.pieces[rp] ^= r_mask;
+self.occ[us] ^= r_mask;
+self.occ[2] ^= r_mask;
+self.board[rt] = NONE;
+self.board[rf] = rp as u8;
 }
-pub fn to_fen(&self) -> String {
-let mut s = String::with_capacity(80);
-const CHARS: [u8; 12] = *b"PNBRQKpnbrqk";
-for r in (0..8).rev() {
-let mut empty = 0;
-for f in 0..8 {
-let p = self.board[r * 8 + f];
-if p == NONE {
-empty += 1;
-} else {
-if empty > 0 { s.push((b'0' + empty) as char); empty = 0; }
-s.push(CHARS[p as usize] as char);
-}
-}
-if empty > 0 { s.push((b'0' + empty) as char); }
-if r > 0 { s.push('/'); }
-}
-s.push_str(if self.side == WHITE { " w " } else { " b " });
-let mut c = String::new();
-if (self.castle & 1) != 0 { c.push('K'); }
-if (self.castle & 2) != 0 { c.push('Q'); }
-if (self.castle & 4) != 0 { c.push('k'); }
-if (self.castle & 8) != 0 { c.push('q'); }
-if c.is_empty() { c.push('-'); }
-s.push_str(&c);
-s.push(' ');
-if self.ep == -1 {
-s.push('-');
-} else {
-let ep = self.ep as u8;
-s.push((b'a' + (ep % 8)) as char);
-s.push((b'1' + (ep / 8)) as char);
-}
-s.push_str(" 0 1");
-s
 }
 }
