@@ -39,10 +39,10 @@ impl AtomicTT {
         let d = self.data[idx].load(Ordering::Relaxed);
         let k = self.keys[idx].load(Ordering::Relaxed);
         if (k ^ d) == hash && d != 0 {
-            let mv = Move((d & 0xFFFF) as u32);
-            let score = ((d >> 16) as i32) - 100_000;
-            let depth = ((d >> 48) & 0xFF) as i8;
-            let flag = ((d >> 56) & 0xFF) as u8;
+            let mv = Move((d & 0xFFFFF) as u32);
+            let score = (((d >> 20) & 0xFFFFFF) as i32) - 100_000;
+            let depth = ((d >> 44) & 0xFF) as i8;
+            let flag = ((d >> 52) & 0xFF) as u8;
             Some((mv, score, depth, flag))
         } else {
             None
@@ -53,10 +53,10 @@ impl AtomicTT {
     pub fn store(&self, hash: u64, mv: Move, score: i32, depth: i8, flag: u8) {
         let idx = (hash as usize) & self.mask;
         let sc_u = ((score + 100_000).clamp(0, 200_000)) as u64;
-        let d = (mv.0 as u64)
-            | (sc_u << 16)
-            | (((depth as u8) as u64) << 48)
-            | ((flag as u64) << 56);
+        let d = ((mv.0 & 0xFFFFF) as u64)
+            | (sc_u << 20)
+            | (((depth as u8) as u64) << 44)
+            | ((flag as u64) << 52);
         self.data[idx].store(d, Ordering::Relaxed);
         self.keys[idx].store(hash ^ d, Ordering::Relaxed);
     }
@@ -268,8 +268,7 @@ impl<'a> Searcher<'a> {
             if ply > 0 && depth >= 7 && m == tt_move && excluded == Move::NULL
                 && (tt_depth as i32) >= depth - 3 && (tt_flag == 1 || tt_flag == 3) && tt_score.abs() < 80000
             {
-                let sing_beta = tt_score - depth * 2;
-
+let sing_beta = tt_score - depth * 2;
 let sing_sc = self.alphabeta((depth - 1) / 2, sing_beta - 1, sing_beta, ply, false, m, prev_p, prev_to);
 if sing_sc < sing_beta {
 ext = 1;
