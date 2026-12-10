@@ -1,4 +1,4 @@
-use crate::bb::{bishop_attacks, queen_attacks, rook_attacks, Bitboard, TABLES};
+use crate::bb::{bishop_attacks, rook_attacks, Bitboard, TABLES};
 
 pub const WHITE: usize = 0;
 pub const BLACK: usize = 1;
@@ -361,5 +361,52 @@ self.occ[2] ^= r_mask;
 self.board[rt] = NONE;
 self.board[rf] = rp as u8;
 }
+}
+pub fn to_fen(&self) -> String {
+const CHARS: [char; 12] = ['P', 'N', 'B', 'R', 'Q', 'K', 'p', 'n', 'b', 'r', 'q', 'k'];
+let mut s = String::with_capacity(64);
+for r in (0..8).rev() {
+let mut empty = 0;
+for f in 0..8 {
+let p = self.board[r * 8 + f];
+if p == NONE {
+empty += 1;
+} else {
+if empty > 0 {
+s.push(std::char::from_digit(empty, 10).unwrap());
+empty = 0;
+}
+s.push(CHARS[p as usize]);
+}
+}
+if empty > 0 {
+s.push(std::char::from_digit(empty, 10).unwrap());
+}
+if r > 0 {
+s.push('/');
+}
+}
+s.push(' ');
+s.push(if self.side == WHITE { 'w' } else { 'b' });
+s.push(' ');
+if self.castle == 0 {
+s.push('-');
+} else {
+if (self.castle & 1) != 0 { s.push('K'); }
+if (self.castle & 2) != 0 { s.push('Q'); }
+if (self.castle & 4) != 0 { s.push('k'); }
+if (self.castle & 8) != 0 { s.push('q'); }
+}
+s.push(' ');
+if self.ep == -1 {
+s.push('-');
+} else {
+let ef = ((self.ep as u8) % 8 + b'a') as char;
+let er = ((self.ep as u8) / 8 + b'1') as char;
+s.push(ef);
+s.push(er);
+}
+s.push_str(&format!(" {} 1", self.halfmove));
+s
 }
 }
