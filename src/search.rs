@@ -40,7 +40,7 @@ impl AtomicTT {
         let d = self.data[idx].load(Ordering::Relaxed);
         let k = self.keys[idx].load(Ordering::Relaxed);
         if (k ^ d) == hash && d != 0 {
-            let mv = Move((d & 0xFFFF) as u16);
+            let mv = Move((d & 0xFFFF) as u32);
             let score = ((d >> 16) as i32) - 100_000;
             let depth = ((d >> 48) & 0xFF) as i8;
             let flag = ((d >> 56) & 0xFF) as u8;
@@ -179,12 +179,10 @@ impl<'a> Searcher<'a> {
         if ply < 64 { self.eval_stack[ply] = static_eval; }
         let improving = !in_chk && ply >= 2 && static_eval > self.eval_stack[ply - 2];
 
-        // Reverse Futility Pruning
         if excluded == Move::NULL && !in_chk && ply > 0 && depth <= 3 && beta.abs() < 80000 && static_eval - 115 * depth >= beta {
             return static_eval;
         }
 
-        // Null Move Pruning
         if excluded == Move::NULL && allow_null && !in_chk && depth >= 3 && ply > 0 && static_eval >= beta {
             let old_ep = self.pos.ep;
             if old_ep != -1 { self.pos.hash ^= crate::pos::ZOBRIST.ep[old_ep as usize]; self.pos.ep = -1; }
@@ -201,7 +199,6 @@ impl<'a> Searcher<'a> {
             if null_sc >= beta { return beta; }
         }
 
-        // ProbCut (отсечение заведомо проигрышных позиций через поверхностную проверку хороших взятий)
         if excluded == Move::NULL && !in_chk && depth >= 5 && ply > 0 && beta.abs() < 80000 {
             let pc_beta = beta + 190;
             let pc_depth = depth - 4;
@@ -270,8 +267,8 @@ impl<'a> Searcher<'a> {
             let mut ext = if (moved_p == 0 && to_r == 6) || (moved_p == 6 && to_r == 1) { 1 } else { 0 };
 
             if ply > 0 && depth >= 7 && m == tt_move && excluded == Move::NULL
-&& (tt_depth as i32) >= depth - 3 && (tt_flag == 1 || tt_flag == 3) && tt_score.abs() < 80000
-{
+                && (tt_depth as i32) >= depth - 3 && (tt_flag == 1 || tt_flag == 3) && tt_score.abs() < 80000
+            {
 let sing_beta = tt_score - depth * 2;
 let sing_sc = self.alphabeta((depth - 1) / 2, sing_beta - 1, sing_beta, ply, false, m, prev_p, prev_to);
 if sing_sc < sing_beta {
@@ -318,7 +315,6 @@ self.countermoves[prev_p][prev_to] = m;
 let bonus = depth * depth * 16;
 let h = &mut self.history[moved_p][to_sq];
 *h += bonus - (*h * bonus.abs()) / 16384;
-// History Malus: штрафуем все предыдущие тихие ходы, не давшие отсечения
 for q_idx in 0..quiets_cnt {
 let (qp, qto) = quiets_tried[q_idx];
 let qh = &mut self.history[qp][qto];
