@@ -252,6 +252,11 @@ impl Position {
         let them = us ^ 1;
 
         let undo = Undo { cap, castle: self.castle, ep: self.ep, halfmove: self.halfmove, hash: self.hash };
+
+        if p >= 12 || (p < 6) != (us == WHITE) || (cap != NONE && (cap < 6) == (us == WHITE)) {
+            return undo;
+        }
+
         self.history.push(self.hash);
 
         if self.ep != -1 { self.hash ^= ZOBRIST.ep[self.ep as usize]; }
@@ -283,7 +288,7 @@ impl Position {
             self.hash ^= ZOBRIST.psq[ep_p][cap_sq];
         }
 
-        let placed = if promo != 0 { promo as usize } else { p };
+        let placed = if promo != 0 && (promo as usize) < 12 { promo as usize } else { p };
         self.pieces[placed] |= to_bb;
         self.occ[us] |= to_bb;
         self.occ[2] |= to_bb;
@@ -307,14 +312,17 @@ impl Position {
             self.hash ^= ZOBRIST.ep[self.ep as usize];
         }
 
-        self.castle &= CASTLE_MASK[from] & CASTLE_MASK[to];
-        self.hash ^= ZOBRIST.castle[self.castle as usize];
+self.castle &= CASTLE_MASK[from] & CASTLE_MASK[to];
+self.hash ^= ZOBRIST.castle[self.castle as usize];
 self.halfmove = if p == 0 || p == 6 || cap != NONE { 0 } else { self.halfmove + 1 };
 self.side ^= 1;
 self.hash ^= ZOBRIST.side;
 undo
 }
 pub fn unmake_move(&mut self, m: Move, u: Undo) {
+if self.hash == u.hash && self.history.last() != Some(&u.hash) {
+return;
+}
 self.side ^= 1;
 self.castle = u.castle;
 self.ep = u.ep;
@@ -325,6 +333,7 @@ let (from, to, promo, flag) = (m.from(), m.to(), m.promo(), m.flag());
 let us = self.side;
 let them = us ^ 1;
 let placed = self.board[to] as usize;
+if placed >= 12 { return; }
 let orig_p = if promo != 0 { us * 6 } else { placed };
 let from_bb = Bitboard::from_sq(from);
 let to_bb = Bitboard::from_sq(to);
@@ -336,7 +345,7 @@ self.pieces[orig_p] |= from_bb;
 self.occ[us] |= from_bb;
 self.occ[2] |= from_bb;
 self.board[from] = orig_p as u8;
-if u.cap != NONE {
+if u.cap != NONE && (u.cap as usize) < 12 {
 self.pieces[u.cap as usize] |= to_bb;
 self.occ[them] |= to_bb;
 self.occ[2] |= to_bb;
