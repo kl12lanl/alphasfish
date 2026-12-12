@@ -1,7 +1,7 @@
 use crate::eval::NnueNet;
 use crate::movegen::MoveList;
 use crate::pos::{Move, Position};
-use crate::search::{AtomicTT, Searcher, DEFAULT_TT_ENTRIES};
+use crate::search::{AtomicTT, Searcher};
 use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -81,6 +81,7 @@ fn play_binary_game(net: &NnueNet, tt: &AtomicTT, rng: &mut Rng, max_nodes: u64,
             killers: [[Move::NULL; 2]; 64],
             history: [[0; 64]; 12],
             countermoves: [[Move::NULL; 64]; 12],
+            corr_hist: vec![0; 16384],
             eval_stack: [0; 64],
             nodes: 0,
             max_nodes,
@@ -115,7 +116,7 @@ pub fn run_native_selfplay(total_games: usize, threads: usize, out_bin: &str) {
         let cnt = Arc::clone(&counter);
         handles.push(thread::spawn(move || {
             let net = NnueNet::load("custom_net.nnue");
-            let tt = AtomicTT::new(DEFAULT_TT_ENTRIES);
+            let tt = AtomicTT::new(1 << 16);
             let mut rng = Rng(0x9E3779B97F4A7C15u64 ^ ((tid as u64 + 1) * 7919));
             let mut local_buf = Vec::with_capacity(per_thread * 2500);
             let mut total_pos = 0;
@@ -139,6 +140,6 @@ pub fn run_native_selfplay(total_games: usize, threads: usize, out_bin: &str) {
         writer.write_all(&buf).unwrap();
         all_pos += pos;
     }
-   writer.flush().unwrap();
+    writer.flush().unwrap();
     println!("[ГОТОВО!] {} партий ({} позиций) за {:.1} сек!", total_games, all_pos, t0.elapsed().as_secs_f64());
-} 
+}
