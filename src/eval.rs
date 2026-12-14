@@ -128,8 +128,10 @@ impl NnueNet {
             let opp_p = if p < 6 { p + 6 } else { p - 6 };
             while !bb.is_empty() {
                 let sq = bb.pop_lsb();
-                let w_slice = &self.w1[(p * 64 + (sq ^ 56)) * 256..(p * 64 + (sq ^ 56) + 1) * 256];
-                let b_slice = &self.w1[(opp_p * 64 + sq) * 256..(opp_p * 64 + sq + 1) * 256];
+                let w_off = (p * 64 + (sq ^ 56)) * 256;
+                let b_off = (opp_p * 64 + sq) * 256;
+                let w_slice = &self.w1[w_off..w_off + 256];
+                let b_slice = &self.w1[b_off..b_off + 256];
                 for j in 0..256 {
                     acc_w[j] += w_slice[j] as i32;
                     acc_b[j] += b_slice[j] as i32;
@@ -141,8 +143,9 @@ impl NnueNet {
         let w2_u = &self.w2[0..256];
         let w2_t = &self.w2[256..512];
         for j in 0..256 {
-            sum += us[j].clamp(0, 127) * (w2_u[j] as i32);
-            sum += them[j].clamp(0, 127) * (w2_t[j] as i32);
+            let u = us[j].max(0).min(127);
+            let t = them[j].max(0).min(127);
+            sum += u * (w2_u[j] as i32) + t * (w2_t[j] as i32);
         }
         sum / (127 * 64)
     }
@@ -267,10 +270,9 @@ pub fn evaluate(pos: &Position, net: &NnueNet) -> i32 {
         let s = bb.pop_lsb();
         let att = queen_attacks(s, occ);
         if (att.0 & w_king_zone) != 0 { b_att_units += 5; }
-        mg -= 900 + QUEEN_PST[s ^ 56]; eg -= 930 + QUEEN_PST[s ^ 56]; phase += 4;
-    }
-    mg -= KING_MG_PST[bk ^ 56]; eg -= KING_EG_PST[bk ^ 56];
-
+mg -= 900 + QUEEN_PST[s ^ 56]; eg -= 930 + QUEEN_PST[s ^ 56]; phase += 4;
+}
+mg -= KING_MG_PST[bk ^ 56]; eg -= KING_EG_PST[bk ^ 56];
 let (wkf, wkr) = (wk % 8, wk / 8);
 if wkr <= 1 {
 for df in -1i32..=1 {
@@ -308,7 +310,6 @@ if cnt > 1 { mg += (cnt - 1) * 14; eg += (cnt - 1) * 22; }
 if (bp_all & adj) == 0 { mg += 15; eg += 20; }
 }
 }
-// Проходные пешки + связанные проходные + правило Тарраша (ладья позади проходной)
 let mut wp = pos.pieces[0];
 while !wp.is_empty() {
 let s = wp.pop_lsb();
@@ -353,7 +354,6 @@ let stm = if pos.side == WHITE { hce } else { -hce };
 if !net.loaded {
 stm
 } else {
-// Проверенный оптимальный коридор 38M NNUE (±180 cp) поверх точного материала и миттельшпиля
 let nnue_bonus = (net.eval(pos) / 3).clamp(-180, 180);
 stm + nnue_bonus
 }
