@@ -310,8 +310,7 @@ impl Position {
         } else if flag == 3 {
             self.ep = (if us == WHITE { from + 8 } else { from - 8 }) as i8;
             self.hash ^= ZOBRIST.ep[self.ep as usize];
-        }
-
+}
 self.castle &= CASTLE_MASK[from] & CASTLE_MASK[to];
 self.hash ^= ZOBRIST.castle[self.castle as usize];
 self.halfmove = if p == 0 || p == 6 || cap != NONE { 0 } else { self.halfmove + 1 };
