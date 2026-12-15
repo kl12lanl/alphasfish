@@ -184,22 +184,12 @@ impl<'a> Searcher<'a> {
         let raw_eval = if !in_chk { evaluate(self.pos, self.net) } else { 0 };
         let corr_idx = ((self.pos.hash >> 16) as usize) & 16383;
         let static_eval = if !in_chk {
-            raw_eval + (self.corr_hist[corr_idx] / 64).clamp(-120, 120)
+            raw_eval + (self.corr_hist[corr_idx] / 64).clamp(-90, 90)
         } else {
             0
         };
         if ply < 64 { self.eval_stack[ply] = static_eval; }
         let improving = !in_chk && ply >= 2 && static_eval > self.eval_stack[ply - 2];
-
-        // Razoring: если позиция безнадёжна на глубине 1-2, проверяем только взятия
-        if excluded == Move::NULL && !in_chk && ply > 0 && depth <= 2 && alpha.abs() < 80000
-            && static_eval + 320 * depth <= alpha
-        {
-            let r_sc = self.quiescence(alpha, beta, ply);
-            if r_sc <= alpha {
-                return r_sc;
-            }
-        }
 
         // Reverse Futility Pruning
         if excluded == Move::NULL && !in_chk && ply > 0 && depth <= 3 && beta.abs() < 80000 && static_eval - 115 * depth >= beta {
@@ -223,39 +213,6 @@ impl<'a> Searcher<'a> {
             if null_sc >= beta { return beta; }
         }
 
-        // ProbCut
-        if excluded == Move::NULL && !in_chk && depth >= 5 && ply > 0 && beta.abs() < 80000 {
-            let pc_beta = beta + 190;
-            let pc_depth = depth - 4;
-            let mut caps = MoveList::new();
-            self.pos.generate_moves(&mut caps, true, tt_move, Move::NULL, Move::NULL, &self.history);
-            for i in 0..caps.len {
-                let m = caps.pick_best(i);
-                if m == Move::NULL { continue; }
-                let moved_p = self.pos.board[m.from()] as usize;
-                let cap_p = self.pos.board[m.to()];
-                if moved_p >= 12 || (moved_p < 6) != (us == WHITE) { continue; }
-                if cap_p != NONE && (cap_p < 6) == (us == WHITE) { continue; }
-
-                if !see_ge(self.pos, m, pc_beta - static_eval) { continue; }
-                let to_sq = m.to();
-                let u = self.pos.make_move(m);
-                if self.pos.in_check(us) {
-                    self.pos.unmake_move(m, u);
-                    continue;
-                }
-                let mut pc_sc = -self.quiescence(-pc_beta, -pc_beta + 1, ply + 1);
-                if pc_sc >= pc_beta && !self.stop {
-                    pc_sc = -self.alphabeta(pc_depth, -pc_beta, -pc_beta + 1, ply + 1, true, Move::NULL, moved_p, to_sq);
-                }
-                self.pos.unmake_move(m, u);
-                if self.stop { return alpha; }
-                if pc_sc >= pc_beta {
-                    return pc_sc;
-                }
-            }
-        }
-
         let mut list = MoveList::new();
         let k1 = if ply < 64 { self.killers[ply][0] } else { Move::NULL };
         let k2 = if ply < 64 {
@@ -271,42 +228,51 @@ impl<'a> Searcher<'a> {
         };
         self.pos.generate_moves(&mut list, false, tt_move, k1, k2, &self.history);
 
-let orig_alpha = alpha;
-let mut legal = 0;
-let mut best_sc = -100000;
-let mut best_mv = Move::NULL;
-let can_futility = !in_chk && ply > 0 && depth <= 2 && alpha.abs() < 80000 && (static_eval + 180 * depth < alpha);
-let mut quiets_tried = [(0usize, 0usize); 64];
-let mut quiets_cnt = 0usize;
-for i in 0..list.len {
-let m = list.pick_best(i);
-if m == excluded || m == Move::NULL { continue; }
-let moved_p = self.pos.board[m.from()] as usize;
-let cap_p = self.pos.board[m.to()];
-if moved_p >= 12 || (moved_p < 6) != (us == WHITE) { continue; }
-if cap_p != NONE && (cap_p < 6) == (us == WHITE) { continue; }
-let is_cap = cap_p != NONE || m.flag() == 2;
-let to_sq = m.to();
-let to_r = to_sq / 8;
-if can_futility && legal > 0 && !is_cap && m.promo() == 0 { continue; }
-if !in_chk && ply > 0 && depth <= 3 && legal > 0 && is_cap && m.promo() == 0 {
-if !see_ge(self.pos, m, -90 * depth) { continue; }
-}
-let mut ext = if (moved_p == 0 && to_r == 6) || (moved_p == 6 && to_r == 1) { 1 } else { 0 };
-if ply > 0 && depth >= 7 && m == tt_move && excluded == Move::NULL
-&& (tt_depth as i32) >= depth - 3 && (tt_flag == 1 || tt_flag == 3) && tt_score.abs() < 80000
-{
-let sing_beta = tt_score - depth * 2;
-let sing_sc = self.alphabeta((depth - 1) / 2, sing_beta - 1, sing_beta, ply, false, m, prev_p, prev_to);
-if sing_sc < sing_beta {
-ext = 1;
-}
-}
-let next_depth = depth - 1 + ext;
-let u = self.pos.make_move(m);
-if self.pos.in_check(us) {
-self.pos.unmake_move(m, u);
-continue;
+        let orig_alpha = alpha;
+        let mut legal = 0;
+        let mut best_sc = -100000;
+        let mut best_mv = Move::NULL;
+        let can_futility = !in_chk && ply > 0 && depth <= 2 && alpha.abs() < 80000 && (static_eval + 180 * depth < alpha);
+
+        let mut quiets_tried = [(0usize, 0usize); 64];
+        let mut quiets_cnt = 0usize;
+
+        for i in 0..list.len {
+            let m = list.pick_best(i);
+            if m == excluded || m == Move::NULL { continue; }
+
+            let moved_p = self.pos.board[m.from()] as usize;
+            let cap_p = self.pos.board[m.to()];
+            if moved_p >= 12 || (moved_p < 6) != (us == WHITE) { continue; }
+            if cap_p != NONE && (cap_p < 6) == (us == WHITE) { continue; }
+
+            let is_cap = cap_p != NONE || m.flag() == 2;
+            let to_sq = m.to();
+            let to_r = to_sq / 8;
+
+            if can_futility && legal > 0 && !is_cap && m.promo() == 0 { continue; }
+            if !in_chk && ply > 0 && depth <= 3 && legal > 0 && is_cap && m.promo() == 0 {
+                if !see_ge(self.pos, m, -90 * depth) { continue; }
+            }
+
+            let mut ext = if (moved_p == 0 && to_r == 6) || (moved_p == 6 && to_r == 1) { 1 } else { 0 };
+
+            if ply > 0 && depth >= 7 && m == tt_move && excluded == Move::NULL
+                && (tt_depth as i32) >= depth - 3 && (tt_flag == 1 || tt_flag == 3) && tt_score.abs() < 80000
+            {
+                let sing_beta = tt_score - depth * 2;
+                let sing_sc = self.alphabeta((depth - 1) / 2, sing_beta - 1, sing_beta, ply, false, m, prev_p, prev_to);
+                if sing_sc < sing_beta {
+                    ext = 1;
+                }
+            }
+
+            let next_depth = depth - 1 + ext;
+
+            let u = self.pos.make_move(m);
+            if self.pos.in_check(us) {
+                self.pos.unmake_move(m, u);
+                continue;
 }
 legal += 1;
 let mut sc;
@@ -345,7 +311,7 @@ let h = &mut self.history[moved_p][to_sq];
 for q_idx in 0..quiets_cnt {
 let (qp, qto) = quiets_tried[q_idx];
 let qh = &mut self.history[qp][qto];
-*qh += -bonus - (*qh * bonus.abs()) / 16384;
+*qh += -(bonus / 2) - (*qh * (bonus / 2).abs()) / 16384;
 }
 }
 break;
@@ -364,7 +330,7 @@ return if in_chk { -90000 - depth } else { 0 };
 if excluded == Move::NULL {
 let flag = if best_sc <= orig_alpha { 2 } else if best_sc >= beta { 3 } else { 1 };
 if !in_chk && flag == 1 && best_sc.abs() < 80000 {
-let diff = (best_sc - raw_eval).clamp(-200, 200);
+let diff = (best_sc - raw_eval).clamp(-150, 150);
 self.corr_hist[corr_idx] = (self.corr_hist[corr_idx] * 15 + diff * 64) / 16;
 }
 self.tt.store(self.pos.hash, best_mv, best_sc, depth as i8, flag);
