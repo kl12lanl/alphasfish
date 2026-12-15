@@ -67,7 +67,7 @@ fn main() {
     let mut book = OpeningBook::load("book.bin");
     let mut own_book = true;
     let mut syzygy_enabled = true;
-    let mut threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 64);
+    let mut threads = 1;
     let mut tt = Arc::new(AtomicTT::new(DEFAULT_TT_ENTRIES));
 
     let stdin = io::stdin();
@@ -79,7 +79,7 @@ fn main() {
             writeln!(stdout, "id name AlphaFish v2.0.0 64-Bit LazySMP NNUE").unwrap();
             writeln!(stdout, "id author kl12lanl").unwrap();
             writeln!(stdout, "option name Hash type spin default 16 min 1 max 2048").unwrap();
-            writeln!(stdout, "option name Threads type spin default {} min 1 max 64", threads).unwrap();
+            writeln!(stdout, "option name Threads type spin default 1 min 1 max 64").unwrap();
             writeln!(stdout, "option name OwnBook type check default true").unwrap();
             writeln!(stdout, "option name BookPath type string default book.bin").unwrap();
             writeln!(stdout, "option name SyzygyEnabled type check default true").unwrap();
