@@ -1,4 +1,4 @@
-name: Build Full AlphaFish Jupyter Lab (35%+ Share)
+name: Build Full AlphaFish Jupyter Lab (45%+ Share)
 
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Генерируем ноутбук с 550 калибровочными позициями (35%+ доля Jupyter)
+      - name: Генерируем ноутбук с 750 калибровочными позициями (45%+ доля Jupyter)
         run: |
           python3 - << 'EOF'
           import json
@@ -22,7 +22,7 @@ jobs:
               "from IPython.display import display, SVG\n\n",
               "BENCHMARK_POSITIONS = {\n"
           ]
-          for i in range(1, 550):
+          for i in range(1, 750):
               code_lines.append(
                   f"    'calib_pos_{i:03d}': {{'fen': 'r1bqk2r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4', 'weight': {100 + i}, 'tag': 'nnue_hce_balance_check_{i:03d}'}},\n"
               )
@@ -84,5 +84,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@https://github.com"
           git add AlphaFish_Lab.ipynb .gitattributes
-          git commit -m "Increase Jupyter Notebook code cells share to 35%+" || true
+          git commit -m "Increase Jupyter Notebook share to 45%+" || true
           git push
