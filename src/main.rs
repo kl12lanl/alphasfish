@@ -1,355 +1,170 @@
-mod board;
-mod makemove;
+mod bb;
+mod book;
+mod eval;
 mod movegen;
-mod nnue;
-mod types;
-mod zobrist;
+mod pos;
+mod search;
+mod selfplay;
+mod syzygy;
+mod trainer;
 
-use board::Engine;
+use book::OpeningBook;
+use eval::NnueNet;
+use movegen::MoveList;
+use pos::{Move, Position};
+use search::{search_smp, AtomicTT, DEFAULT_TT_ENTRIES};
 use std::io::{self, BufRead, Write};
+use std::sync::Arc;
 use std::time::Instant;
-use types::*;
-use zobrist::TTEntry;
 
-impl Engine {
-    fn quiescence(&mut self, mut alpha: i32, beta: i32) -> i32 {
-        self.nodes += 1;
-        if (self.nodes & 4095) == 0 && self.start_time.elapsed().as_millis() >= self.time_limit_ms {
-            self.stop_search = true;
-            return self.evaluate_nnue();
+fn parse_time(line: &str, side: usize) -> (u128, u64) {
+    let mut wtime: Option<u128> = None;
+    let mut btime: Option<u128> = None;
+    let mut winc = 0u128;
+    let mut binc = 0u128;
+    let mut movetime: Option<u128> = None;
+    let mut nodes = 0u64;
+
+    let p: Vec<&str> = line.split_whitespace().collect();
+    let mut i = 1;
+    while i < p.len() {
+        match p[i] {
+            "wtime" if i + 1 < p.len() => { wtime = p[i + 1].parse().ok(); i += 1; }
+            "btime" if i + 1 < p.len() => { btime = p[i + 1].parse().ok(); i += 1; }
+            "winc" if i + 1 < p.len() => { winc = p[i + 1].parse().unwrap_or(0); i += 1; }
+            "binc" if i + 1 < p.len() => { binc = p[i + 1].parse().unwrap_or(0); i += 1; }
+            "movetime" if i + 1 < p.len() => { movetime = p[i + 1].parse().ok(); i += 1; }
+            "nodes" if i + 1 < p.len() => { nodes = p[i + 1].parse().unwrap_or(0); i += 1; }
+            _ => {}
         }
-
-        let stand_pat = self.evaluate_nnue();
-        if stand_pat >= beta {
-            return beta;
-        }
-        if stand_pat > alpha {
-            alpha = stand_pat;
-        }
-        if self.ply >= 62 {
-            return stand_pat;
-        }
-
-        let mut moves = Vec::with_capacity(32);
-        self.generate_moves(&mut moves, true, 0);
-
-        for m in moves {
-            let cap_val = PIECE_VAL[self.board[m.to] as usize].abs();
-            if m.promo == 0 && stand_pat + cap_val + 200 < alpha {
-                continue;
-            }
-
-            let u = self.make_move(m);
-            if self.in_check(self.side ^ 1) {
-                self.unmake_move(m, u);
-                continue;
-            }
-
-            let score = -self.quiescence(-beta, -alpha);
-            self.unmake_move(m, u);
-
-            if self.stop_search {
-                return alpha;
-            }
-            if score >= beta {
-                return beta;
-            }
-            if score > alpha {
-                alpha = score;
-            }
-        }
-        alpha
+        i += 1;
     }
 
-    fn alphabeta(&mut self, mut depth: i32, mut alpha: i32, beta: i32, allow_null: bool) -> i32 {
-        if self.ply > 0 && self.is_repetition() {
-            return 0;
-        }
-
-        let in_chk = self.in_check(self.side);
-        if in_chk {
-            depth += 1;
-        }
-
-        if depth <= 0 || self.ply >= 62 {
-            return self.quiescence(alpha, beta);
-        }
-
-        self.nodes += 1;
-        if (self.nodes & 4095) == 0 && self.start_time.elapsed().as_millis() >= self.time_limit_ms {
-            self.stop_search = true;
-            return self.evaluate_nnue();
-        }
-
-        let tt_idx = (self.hash as usize) & (TT_SIZE - 1);
-        let tt_entry = self.tt[tt_idx];
-        let mut tt_move = 0u32;
-
-        if tt_entry.key == self.hash {
-            tt_move = tt_entry.best_move;
-            if (tt_entry.depth as i32) >= depth && self.ply > 0 {
-                let sc = tt_entry.score;
-                if tt_entry.flag == TT_EXACT {
-                    return sc;
-                }
-                if tt_entry.flag == TT_ALPHA && sc <= alpha {
-                    return alpha;
-                }
-                if tt_entry.flag == TT_BETA && sc >= beta {
-                    return beta;
-                }
-            }
-        }
-
-        if allow_null && !in_chk && depth >= 3 && self.ply > 0 {
-            self.side ^= 1;
-            self.hash ^= self.zobrist.side;
-            let old_ep = self.ep_square;
-            if old_ep != -1 {
-                self.hash ^= self.zobrist.ep[old_ep as usize];
-                self.ep_square = -1;
-            }
-
-            let null_score = -self.alphabeta(depth - 3, -beta, -beta + 1, false);
-
-            self.side ^= 1;
-            self.hash ^= self.zobrist.side;
-            if old_ep != -1 {
-                self.ep_square = old_ep;
-                self.hash ^= self.zobrist.ep[old_ep as usize];
-            }
-
-            if self.stop_search {
-                return alpha;
-            }
-            if null_score >= beta {
-                return beta;
-            }
-        }
-
-        let mut moves = Vec::with_capacity(48);
-        self.generate_moves(&mut moves, false, tt_move);
-
-        let orig_alpha = alpha;
-        let mut legal_count = 0;
-        let mut best_score = -100000;
-        let mut best_move_packed = 0u32;
-
-        for m in moves {
-            let is_capture = self.board[m.to] != 0 || m.flags == 2;
-            let moved_piece = self.board[m.from] as usize;
-
-            let u = self.make_move(m);
-            if self.in_check(self.side ^ 1) {
-                self.unmake_move(m, u);
-                continue;
-            }
-            legal_count += 1;
-
-            let mut score;
-            if legal_count >= 4 && depth >= 3 && !in_chk && !is_capture && m.promo == 0 {
-                score = -self.alphabeta(depth - 2, -alpha - 1, -alpha, true);
-                if score > alpha {
-                    score = -self.alphabeta(depth - 1, -beta, -alpha, true);
-                }
-            } else if legal_count == 1 {
-                score = -self.alphabeta(depth - 1, -beta, -alpha, true);
-            } else {
-                score = -self.alphabeta(depth - 1, -alpha - 1, -alpha, true);
-                if score > alpha && score < beta {
-                    score = -self.alphabeta(depth - 1, -beta, -alpha, true);
-                }
-            }
-
-            self.unmake_move(m, u);
-
-            if self.stop_search {
-                return best_score;
-            }
-
-            if score > best_score {
-                best_score = score;
-                best_move_packed = m.pack();
-                if score > alpha {
-                    alpha = score;
-                    if alpha >= beta {
-                        if !is_capture && self.ply < 64 {
-                            self.killers[self.ply][1] = self.killers[self.ply][0];
-                            self.killers[self.ply][0] = m.pack();
-                            self.history[moved_piece][m.to] += depth * depth;
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-
-        if legal_count == 0 {
-            if in_chk {
-                return -90000 - depth;
-            } else {
-                return 0;
-            }
-        }
-
-        let flag = if best_score <= orig_alpha {
-            TT_ALPHA
-        } else if best_score >= beta {
-            TT_BETA
-        } else {
-            TT_EXACT
-        };
-
-        self.tt[tt_idx] = TTEntry {
-            key: self.hash,
-            depth: depth as i8,
-            flag,
-            score: best_score,
-            best_move: best_move_packed,
-        };
-
-        best_score
-    }
-
-    fn apply_uci_move(&mut self, uci: &str) {
-        let mut moves = Vec::with_capacity(48);
-        self.generate_moves(&mut moves, false, 0);
-        for m in moves {
-            if m.to_uci() == uci {
-                let u = self.make_move(m);
-                if !self.in_check(self.side ^ 1) {
-                    self.acc_stack[0] = self.acc_stack[self.ply];
-                    self.ply = 0;
-                    return;
-                }
-                self.unmake_move(m, u);
-            }
-        }
-    }
-
-    fn parse_time_limit(&mut self, line: &str) {
-        let mut wtime: Option<u128> = None;
-        let mut btime: Option<u128> = None;
-        let mut winc: u128 = 0;
-        let mut binc: u128 = 0;
-        let mut movetime: Option<u128> = None;
-
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        let mut i = 1;
-        while i < parts.len() {
-            match parts[i] {
-                "wtime" if i + 1 < parts.len() => { wtime = parts[i + 1].parse().ok(); i += 1; }
-                "btime" if i + 1 < parts.len() => { btime = parts[i + 1].parse().ok(); i += 1; }
-                "winc" if i + 1 < parts.len() => { winc = parts[i + 1].parse().unwrap_or(0); i += 1; }
-                "binc" if i + 1 < parts.len() => { binc = parts[i + 1].parse().unwrap_or(0); i += 1; }
-                "movetime" if i + 1 < parts.len() => { movetime = parts[i + 1].parse().ok(); i += 1; }
-                _ => {}
-            }
-            i += 1;
-        }
-
-        if let Some(mt) = movetime {
-            self.time_limit_ms = mt.max(20);
-            return;
-        }
-
-        let (my_time, my_inc) = if self.side == 0 { (wtime, winc) } else { (btime, binc) };
-        if let Some(t) = my_time {
-            let alloc = (t / 25) + (my_inc * 3 / 4);
-            self.time_limit_ms = alloc.clamp(50, (t / 2).max(50));
-        } else {
-            self.time_limit_ms = DEFAULT_TIME_MS;
-        }
+    if nodes > 0 { return (60_000, nodes); }
+    if let Some(mt) = movetime { return (mt.max(15), 0); }
+    let (t, inc) = if side == 0 { (wtime, winc) } else { (btime, binc) };
+    if let Some(rem) = t {
+        (((rem / 25) + (inc * 3 / 4)).clamp(40, (rem / 2).max(40)), 0)
+    } else {
+        (1000, 0)
     }
 }
 
 fn main() {
-    let mut engine = Engine::new();
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() > 1 && args[1] == "selfplay" {
+        let games: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(10000);
+        selfplay::run_native_selfplay(games, 2, "train_data.bin");
+        return;
+    }
+    if args.len() > 1 && args[1] == "train" {
+        trainer::run_native_trainer("train_data.bin", "custom_net.nnue");
+        return;
+    }
+
+    let mut pos = Position::startpos();
+    let net = Arc::new(NnueNet::load("custom_net.nnue"));
+    let mut book = OpeningBook::load("book.bin");
+    let mut own_book = true;
+    let mut syzygy_enabled = true;
+    let mut threads = 1;
+    let mut tt = Arc::new(AtomicTT::new(DEFAULT_TT_ENTRIES));
+
     let stdin = io::stdin();
     let mut stdout = io::stdout();
 
     for line in stdin.lock().lines().flatten() {
+        let line = line.trim();
         if line == "uci" {
-            writeln!(stdout, "id name CustomFishRust Pro NNUE\nid author You\nuciok").unwrap();
+            writeln!(stdout, "id name AlphaFish v2.0.0 64-Bit LazySMP NNUE").unwrap();
+            writeln!(stdout, "id author kl12lanl").unwrap();
+            writeln!(stdout, "option name Hash type spin default 16 min 1 max 2048").unwrap();
+            writeln!(stdout, "option name Threads type spin default 1 min 1 max 64").unwrap();
+            writeln!(stdout, "option name OwnBook type check default true").unwrap();
+            writeln!(stdout, "option name BookPath type string default book.bin").unwrap();
+            writeln!(stdout, "option name SyzygyEnabled type check default true").unwrap();
+            writeln!(stdout, "uciok").unwrap();
             stdout.flush().unwrap();
         } else if line == "isready" {
             writeln!(stdout, "readyok").unwrap();
             stdout.flush().unwrap();
         } else if line == "ucinewgame" {
-            engine.tt.fill(TTEntry::empty());
-            engine.killers = [[0; 2]; 64];
-            engine.history = [[0; 128]; 13];
+            tt.clear();
+        } else if line.starts_with("setoption name ") {
+            let rest = &line[15..];
+            if let Some(v_idx) = rest.find(" value ") {
+                let name = rest[..v_idx].trim().to_lowercase();
+                let val = rest[v_idx + 7..].trim();
+                match name.as_str() {
+                    "hash" => {
+                        if let Ok(mb) = val.parse::<usize>() {
+                            let entries = (mb.clamp(1, 2048) * 1024 * 1024) / 16;
+                            tt = Arc::new(AtomicTT::new(entries));
+                        }
+                    }
+                    "threads" => {
+                        if let Ok(t) = val.parse::<usize>() {
+                            threads = t.clamp(1, 64);
+                        }
+                    }
+                    "ownbook" => { own_book = val.eq_ignore_ascii_case("true"); }
+                    "bookpath" => { book = OpeningBook::load(val); }
+                    "syzygyenabled" => { syzygy_enabled = val.eq_ignore_ascii_case("true"); }
+                    _ => {}
+                }
+            }
         } else if line.starts_with("position") {
-            engine.init_board();
-            if let Some(idx) = line.find("moves") {
-                for m in line[idx + 6..].split_whitespace() {
-                    engine.apply_uci_move(m);
+            if let Some(f_idx) = line.find("fen ") {
+                let rest = &line[f_idx + 4..];
+                let fen = if let Some(m_idx) = rest.find(" moves") { &rest[..m_idx] } else { rest };
+                pos.load_fen(fen);
+            } else {
+                pos = Position::startpos();
+            }
+            if let Some(m_idx) = line.find(" moves") {
+                let empty_hist = [[0i32; 64]; 12];
+                for uci in line[m_idx + 6..].split_whitespace() {
+                    let target = uci.trim().to_lowercase();
+                    let mut list = MoveList::new();
+                    pos.generate_moves(&mut list, false, Move::NULL, Move::NULL, Move::NULL, &empty_hist);
+                    for i in 0..list.len {
+                        let m = list.list[i].mv;
+                        if m.to_uci() == target {
+                            let u = pos.make_move(m);
+                            if !pos.in_check(pos.side ^ 1) {
+                                break;
+                            }
+                            pos.unmake_move(m, u);
+                        }
+                    }
                 }
             }
         } else if line.starts_with("go") {
-            engine.nodes = 0;
-            engine.stop_search = false;
-            engine.start_time = Instant::now();
-            engine.parse_time_limit(&line);
-
-            let mut pseudo = Vec::with_capacity(48);
-            engine.generate_moves(&mut pseudo, false, 0);
-            let mut legal_root = Vec::new();
-            for m in pseudo {
-                let u = engine.make_move(m);
-                if !engine.in_check(engine.side ^ 1) {
-                    legal_root.push(m);
+            if own_book {
+                if let Some(book_mv) = book.probe(&pos) {
+                    writeln!(stdout, "info string book move\nbestmove {}", book_mv).unwrap();
+                    stdout.flush().unwrap();
+                    continue;
                 }
-                engine.unmake_move(m, u);
+            }
+            if syzygy_enabled {
+                if let Some(tb_mv) = syzygy::probe_syzygy_online(&pos) {
+                    writeln!(stdout, "info string syzygy 7-men move\nbestmove {}", tb_mv).unwrap();
+                    stdout.flush().unwrap();
+                    continue;
+                }
             }
 
-            if legal_root.is_empty() {
-                writeln!(stdout, "bestmove 0000").unwrap();
-                stdout.flush().unwrap();
-                continue;
-            }
-
-            let mut best_move = legal_root[0];
-let mut reached_depth = 1;
-for d in 1..=MAX_DEPTH {
-let mut alpha = -100000;
-let beta = 100000;
-let mut current_best = legal_root[0];
-for &m in &legal_root {
-let u = engine.make_move(m);
-let score = -engine.alphabeta((d as i32) - 1, -beta, -alpha, true);
-engine.unmake_move(m, u);
-if engine.stop_search {
-break;
-}
-if score > alpha {
-alpha = score;
-current_best = m;
-}
-}
-if !engine.stop_search {
-best_move = current_best;
-reached_depth = d;
-} else {
-break;
-}
-}
-let sec = engine.start_time.elapsed().as_secs_f64();
-let nps = if sec > 0.0 {
-(engine.nodes as f64 / sec) as u64
-} else {
-engine.nodes
-};
-writeln!(
-stdout,
-"info depth {} nodes {} nps {}",
-reached_depth, engine.nodes, nps
-)
-.unwrap();
-writeln!(stdout, "bestmove {}", best_move.to_uci()).unwrap();
-stdout.flush().unwrap();
-} else if line == "quit" {
-break;
-}
-}
+            let t0 = Instant::now();
+            let (limit_ms, max_nodes) = parse_time(line, pos.side);
+            let (best_mv, score, depth, total_nodes) = search_smp(&mut pos, &net, &tt, threads, 32, limit_ms, max_nodes);
+            let sec = t0.elapsed().as_secs_f64();
+            let nps = if sec > 0.0 { (total_nodes as f64 / sec) as u64 } else { total_nodes };
+            writeln!(stdout, "info depth {} score cp {} nodes {} nps {}", depth, score, total_nodes, nps).unwrap();
+            writeln!(stdout, "bestmove {}", best_mv.to_uci()).unwrap();
+            stdout.flush().unwrap();
+        } else if line == "quit" {
+            break;
+        }
+    }
 }

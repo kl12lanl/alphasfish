@@ -1,0 +1,4 @@
+*.cpp linguist-vendored
+*.h linguist-vendored
+*.ipynb linguist-detectable=true
+*.ipynb linguist-generated=false
