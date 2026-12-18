@@ -8,3 +8,4 @@
 *.nim linguist-detectable=true
 *.nim linguist-generated=false
 *.go linguist-detectable=true
+*.go linguist-generated=false
