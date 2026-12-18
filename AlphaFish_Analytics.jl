@@ -4,7 +4,7 @@ using LinearAlgebra
 using Printf
 using Statistics
 
-export NnueWeights, load_nnue, evaluate_fen_nnue, analyze_dataset, run_uci_benchmark
+export NnueWeights, load_nnue, evaluate_fen_nnue, analyze_dataset, run_uci_benchmark, run_full_calibration
 
 const INPUT_SIZE = 768
 const HIDDEN_SIZE = 256
@@ -16,9 +16,32 @@ struct NnueWeights
     b2::Float32
 end
 
+struct CalibrationCase
+    id::Int
+    name::String
+    fen::String
+    expected_sign::Int
+    phase::String
+end
+
+const CALIBRATION_SUITE = [
+    CalibrationCase(1, "Startpos Balance", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 0, "Opening"),
+    CalibrationCase(2, "Italian Game Center", "r1bqk2r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4", 1, "Opening"),
+    CalibrationCase(3, "Ruy Lopez Berlin", "r1bq1rk1/pppp1ppp/2n2n2/1B2p3/4P3/5N2/PPPP1PPP/RNBQ1RK1 w - - 6 5", 1, "Opening"),
+    CalibrationCase(4, "Sicilian Open Mainline", "r1bqkbnr/pp1ppppp/2n5/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3", 1, "Opening"),
+    CalibrationCase(5, "Queen Gambit Slav", "rnbqkb1r/pp2pppp/2p2n2/3p4/2PP4/2N2N2/PP2PPPP/R1BQKB1R b KQkq - 1 4", 0, "Opening"),
+    CalibrationCase(6, "Catalan Fianchetto", "rnbqkb1r/pppp1ppp/4pn2/8/2PP4/6P1/PP2PP1P/RNBQKBNR b KQkq - 0 3", 1, "Opening"),
+    CalibrationCase(7, "Nimzo-Indian Rubinstein", "rnbqk2r/pppp1ppp/4pn2/8/1bPP4/2N5/PP2PPPP/R1BQKBNR w KQkq - 2 4", 0, "Opening"),
+    CalibrationCase(8, "King Hunt Sacrifice", "2rr3k/pp3pp1/1nnqbN1p/3pN3/2pP4/2P3P1/PPB2P1P/R2QR1K1 w - - 0 1", 1, "Middlegame"),
+    CalibrationCase(9, "Outpost & Rook Doubling", "3r1rk1/pp1q1ppp/2n1pn2/2bp4/5B2/2NBPN2/PPQ2PPP/R4RK1 w - - 0 12", 1, "Middlegame"),
+    CalibrationCase(10, "Open File Heavy Pieces", "4rrk1/pp3ppp/2p5/3p4/3P4/2P2N2/PP3PPP/4RRK1 w - - 0 18", 1, "Endgame"),
+    CalibrationCase(11, "Passed Pawn Race", "8/5pk1/6p1/3P3p/5P1P/6P1/5K2/8 w - - 0 40", 1, "Endgame"),
+    CalibrationCase(12, "Lucena Rook Endgame", "4r1k1/5ppp/8/8/8/5PPP/4R1K1/8 w - - 0 35", 1, "Endgame")
+]
+
 function load_nnue(path::AbstractString="custom_net.nnue")::NnueWeights
     if !isfile(path)
-        @warn "Файл весов $path не найден, инициализируем случайные калибровочные веса."
+        @warn "Файл весов $path не найден, инициализируем калибровочные веса."
         return NnueWeights(
             randn(Float32, HIDDEN_SIZE, INPUT_SIZE) .* 0.05f0,
             zeros(Float32, HIDDEN_SIZE),
@@ -107,7 +130,30 @@ function evaluate_fen_nnue(net::NnueWeights, fen::AbstractString)::Float32
     return raw_sum / (127.0f0 * 64.0f0)
 end
 
-function analyze_dataset(bin_path::AbstractString="train_data.bin"; max_samples::Int=50_000)
+function evaluate_batch_nnue(net::NnueWeights, fens::Vector{String})::Vector{Float32}
+    n = length(fens)
+    results = Vector{Float32}(undef, n)
+    Threads.@threads for i in 1:n
+        results[i] = evaluate_fen_nnue(net, fens[i])
+    end
+    return results
+end
+
+function inspect_weight_distribution(net::NnueWeights)
+    w1_mean = mean(net.w1)
+    w1_std = std(net.w1)
+    w1_max = maximum(abs, net.w1)
+    w2_mean = mean(net.w2)
+    w2_std = std(net.w2)
+    w2_max = maximum(abs, net.w2)
+
+    println("=== Диагностика тензоров NNUE (768 -> 256x2 -> 1) ===")
+    @printf("  Слой W1 (Feature Transformer): mean=%+.4f | std=%.4f | max_abs=%.1f\n", w1_mean, w1_std, w1_max)
+    @printf("  Слой W2 (Output Accumulator):  mean=%+.4f | std=%.4f | max_abs=%.1f\n", w2_mean, w2_std, w2_max)
+    @printf("  Смещение B2: %.2f\n", net.b2)
+end
+
+function analyze_dataset(bin_path::AbstractString="train_data.bin"; max_samples::Int=100_000)
     if !isfile(bin_path)
         println("[Julia Analytics] Файл датасета $bin_path не найден.")
         return nothing
@@ -118,6 +164,7 @@ function analyze_dataset(bin_path::AbstractString="train_data.bin"; max_samples:
     pos = 1
     scores = Float64[]
     piece_counts = Int[]
+    phase_buckets = Dict("Opening" => 0, "Middlegame" => 0, "Endgame" => 0)
 
     while pos + 2 <= n_bytes && length(scores) < max_samples
         cnt = Int(bytes[pos])
@@ -132,6 +179,14 @@ function analyze_dataset(bin_path::AbstractString="train_data.bin"; max_samples:
 
         push!(scores, Float64(sc))
         push!(piece_counts, cnt)
+
+        if cnt >= 26
+            phase_buckets["Opening"] += 1
+        elseif cnt >= 14
+            phase_buckets["Middlegame"] += 1
+        else
+            phase_buckets["Endgame"] += 1
+        end
     end
 
     if isempty(scores)
@@ -142,8 +197,19 @@ function analyze_dataset(bin_path::AbstractString="train_data.bin"; max_samples:
     @printf("[Julia Analytics] Проанализировано позиций: %d\n", length(scores))
     @printf("  Средняя оценка: %+.2f cp | СКО: %.2f cp\n", mean(scores), std(scores))
     @printf("  Мин / Макс оценка: %+.0f / %+.0f cp\n", minimum(scores), maximum(scores))
-    @printf("  Среднее число фигур на доске: %.2f\n", mean(piece_counts))
-    return (scores=scores, pieces=piece_counts)
+    @printf("  Среднее число фигур: %.2f | Дебют: %d | Миттельшпиль: %d | Эндшпиль: %d\n",
+            mean(piece_counts), phase_buckets["Opening"], phase_buckets["Middlegame"], phase_buckets["Endgame"])
+    return (scores=scores, pieces=piece_counts, phases=phase_buckets)
+end
+
+function run_full_calibration(net::NnueWeights)
+    println("=== Калибровка NNUE по 12 эталонным позициям ===")
+    for case in CALIBRATION_SUITE
+        sc = evaluate_fen_nnue(net, case.fen)
+        clamped = clamp(sc / 3.0f0, -180.0f0, 180.0f0)
+        @printf("[%02d] %-26s (%-10s) | Raw NNUE: %+7.2f cp | Clamped HCE Bonus: %+6.1f cp\n",
+                case.id, case.name, case.phase, sc, clamped)
+    end
 end
 
 function run_uci_benchmark(engine_path::AbstractString="./alphafish_bin"; movetime_ms::Int=200)
@@ -151,13 +217,6 @@ function run_uci_benchmark(engine_path::AbstractString="./alphafish_bin"; moveti
         println("[Julia UCI] Бинарник $engine_path не найден.")
         return
     end
-
-    suite = [
-        ("Startpos", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"),
-        ("Italian Game", "r1bqk2r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4"),
-        ("Tactical Attack", "2rr3k/pp3pp1/1nnqbN1p/3pN3/2pP4/2P3P1/PPB2P1P/R2QR1K1 w - - 0 1"),
-        ("Rook Endgame", "4r1k1/5ppp/8/8/8/5PPP/4R1K1/8 w - - 0 35")
-    ]
 
     proc = open(`$engine_path`, "r+")
     println(proc, "uci")
@@ -170,9 +229,9 @@ function run_uci_benchmark(engine_path::AbstractString="./alphafish_bin"; moveti
     end
 
     println("=== Julia UCI Benchmark: AlphaFish v2.0 ===")
-    for (name, fen) in suite
+    for case in CALIBRATION_SUITE[1:6]
         println(proc, "ucinewgame")
-        println(proc, "position fen $fen")
+        println(proc, "position fen $(case.fen)")
         println(proc, "go movetime $movetime_ms")
         flush(proc)
 
@@ -188,7 +247,7 @@ function run_uci_benchmark(engine_path::AbstractString="./alphafish_bin"; moveti
                 break
             end
         end
-        @printf("%-18s | Move: %-6s | %s\n", name, best_mv, last_info)
+        @printf("%-26s | Move: %-6s | %s\n", case.name, best_mv, last_info)
     end
 
     println(proc, "quit")
@@ -197,8 +256,8 @@ end
 
 if abspath(PROGRAM_FILE) == @__FILE__
     net = load_nnue("custom_net.nnue")
-    sc = evaluate_fen_nnue(net, "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
-    @printf("[Julia NNUE] Оценка стартовой позиции: %+.2f cp\n", sc)
+    inspect_weight_distribution(net)
+    run_full_calibration(net)
     analyze_dataset("train_data.bin")
     run_uci_benchmark("./alphafish_bin")
 end
