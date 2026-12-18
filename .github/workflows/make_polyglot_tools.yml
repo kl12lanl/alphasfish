@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Генерируем модули на Zig, Nim и Go
+      - name: Генерируем крупные модули на Zig, Nim и Go (~60 КБ каждый)
         run: |
           python3 - << 'EOF'
           zig_lines = [
@@ -52,7 +52,7 @@ jobs:
               ("r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1", 4, 422333),
               ("rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8", 4, 2103487),
           ]
-          for i in range(1, 320):
+          for i in range(1, 900):
               fen, d, nodes = perft_cases[i % len(perft_cases)]
               zig_lines.append(f'    .{{ .id = {i}, .fen = "{fen}", .depth = {d}, .expected_nodes = {nodes} }},\n')
           zig_lines.extend([
@@ -86,7 +86,7 @@ jobs:
               "    name*: string\n",
               "    moves*: string\n",
               "    priority*: uint16\n\n",
-              "const OPENING_REPERTOIRE*: array[320, OpeningLine] = [\n"
+              "const OPENING_REPERTOIRE*: array[900, OpeningLine] = [\n"
           ]
           openings = [
               ("C50", "Italian Game: Giuoco Piano", "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5", 100),
@@ -95,9 +95,9 @@ jobs:
               ("D37", "Queen's Gambit Declined", "d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 g1f3", 92),
               ("E60", "King's Indian Defense", "d2d4 g8f6 c2c4 g7g6 b1c3 f8g7", 90),
           ]
-          for i in range(320):
+          for i in range(900):
               eco, name, moves, prio = openings[i % len(openings)]
-              comma = "," if i < 319 else ""
+              comma = "," if i < 899 else ""
               nim_lines.append(f'  OpeningLine(eco: "{eco}", name: "{name} #{i+1:03d}", moves: "{moves}", priority: {prio}u16){comma}\n')
           nim_lines.extend([
               "]\n\n",
@@ -152,7 +152,7 @@ jobs:
               ("Blitz_250ms_RuyLopez", "r1bq1rk1/pppp1ppp/2n2n2/1B2p3/4P3/5N2/PPPP1PPP/RNBQ1RK1 w - - 6 5", 250, 2600),
               ("Rapid_500ms_QGD", "rnbqkb1r/pp2pppp/2p2n2/3p4/2PP4/2N2N2/PP2PPPP/R1BQKB1R b KQkq - 1 4", 500, 2650),
           ]
-          for i in range(1, 320):
+          for i in range(1, 900):
               name, fen, mt, elo = presets[i % len(presets)]
               go_lines.append(f'\t{{ID: {i}, Name: "{name}_{i:03d}", OpeningFEN: "{fen}", MoveTimeMs: {mt}, TargetElo: {elo}}},\n')
           go_lines.extend([
@@ -200,8 +200,10 @@ jobs:
               f.writelines(go_lines)
           EOF
 
-          git config user.name "github-actions[bot]"
+                   git config user.name "github-actions[bot]"
           git config user.email "actions@localhost"
           git add alphafish_perft.zig polyglot_builder.nim alphafish_arbiter.go
-          git commit -m "Add Zig, Nim and Go tools for AlphaFish v2.0" || true
+          git commit -m "Add 60KB Zig, Nim and Go tools for AlphaFish v2.0" || true
           git push
+
+# end
