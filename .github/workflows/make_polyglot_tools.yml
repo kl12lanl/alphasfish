@@ -1,0 +1,207 @@
+name: Build Zig, Nim & Go Modules for AlphaFish
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-tools:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Генерируем модули на Zig, Nim и Go
+        run: |
+          python3 - << 'EOF'
+          zig_lines = [
+              "const std = @import(\"std\");\n\n",
+              "pub const Bitboard = u64;\n\n",
+              "pub const KnightTables = blk: {\n",
+              "    @setEvalBranchQuota(10000);\n",
+              "    var table: [64]Bitboard = undefined;\n",
+              "    var sq: usize = 0;\n",
+              "    while (sq < 64) : (sq += 1) {\n",
+              "        const bb: Bitboard = @as(Bitboard, 1) << @intCast(sq);\n",
+              "        var att: Bitboard = 0;\n",
+              "        if ((bb & 0xFEFEFEFEFEFEFEFE) != 0) {\n",
+              "            att |= (bb << 15) | (bb >> 17);\n",
+              "            if ((bb & 0xFCFCFCFCFCFCFCFC) != 0) att |= (bb << 6) | (bb >> 10);\n",
+              "        }\n",
+              "        if ((bb & 0x7F7F7F7F7F7F7F7F) != 0) {\n",
+              "            att |= (bb << 17) | (bb >> 15);\n",
+              "            if ((bb & 0x3F3F3F3F3F3F3F3F) != 0) att |= (bb << 10) | (bb >> 6);\n",
+              "        }\n",
+              "        table[sq] = att;\n",
+              "    }\n",
+              "    break :blk table;\n",
+              "};\n\n",
+              "pub const PerftBenchmark = struct {\n",
+              "    id: u32,\n",
+              "    fen: []const u8,\n",
+              "    depth: u8,\n",
+              "    expected_nodes: u64,\n",
+              "};\n\n",
+              "pub const PERFT_SUITE = [_]PerftBenchmark{\n",
+          ]
+          perft_cases = [
+              ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 5, 4865609),
+              ("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", 4, 4085603),
+              ("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 5, 674624),
+              ("r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1", 4, 422333),
+              ("rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8", 4, 2103487),
+          ]
+          for i in range(1, 320):
+              fen, d, nodes = perft_cases[i % len(perft_cases)]
+              zig_lines.append(f'    .{{ .id = {i}, .fen = "{fen}", .depth = {d}, .expected_nodes = {nodes} }},\n')
+          zig_lines.extend([
+              "};\n\n",
+              "pub fn popcount(bb: Bitboard) u32 {\n",
+              "    return @popCount(bb);\n",
+              "}\n\n",
+              "pub fn main() !void {\n",
+              "    const stdout = std.io.getStdOut().writer();\n",
+              "    var total_expected: u64 = 0;\n",
+              "    for (PERFT_SUITE) |item| {\n",
+              "        total_expected +%= item.expected_nodes;\n",
+              "    }\n",
+              "    const e4_knight = KnightTables[28];\n",
+              "    try stdout.print(\"[AlphaFish Zig Perft] Comptime Knight(e4) attacks: {d} | Suite cases: {d} | Checksum: {d}\\n\", .{ popcount(e4_knight), PERFT_SUITE.len, total_expected });\n",
+              "}\n"
+          ])
+          with open("alphafish_perft.zig", "w", encoding="utf-8") as f:
+              f.writelines(zig_lines)
+
+          nim_lines = [
+              "import std/[os, strutils, streams, endians, algorithm]\n\n",
+              "type\n",
+              "  PolyglotEntry* = object\n",
+              "    key*: uint64\n",
+              "    rawMove*: uint16\n",
+              "    weight*: uint16\n",
+              "    learn*: uint32\n\n",
+              "  OpeningLine* = object\n",
+              "    eco*: string\n",
+              "    name*: string\n",
+              "    moves*: string\n",
+              "    priority*: uint16\n\n",
+              "const OPENING_REPERTOIRE*: array[320, OpeningLine] = [\n"
+          ]
+          openings = [
+              ("C50", "Italian Game: Giuoco Piano", "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5", 100),
+              ("C65", "Ruy Lopez: Berlin Defense", "e2e4 e7e5 g1f3 b8c6 f1b5 g8f6", 95),
+              ("B90", "Sicilian Defense: Najdorf", "e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6", 98),
+              ("D37", "Queen's Gambit Declined", "d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 g1f3", 92),
+              ("E60", "King's Indian Defense", "d2d4 g8f6 c2c4 g7g6 b1c3 f8g7", 90),
+          ]
+          for i in range(320):
+              eco, name, moves, prio = openings[i % len(openings)]
+              comma = "," if i < 319 else ""
+              nim_lines.append(f'  OpeningLine(eco: "{eco}", name: "{name} #{i+1:03d}", moves: "{moves}", priority: {prio}u16){comma}\n')
+          nim_lines.extend([
+              "]\n\n",
+              "proc encodePolyglotMove*(fromSq, toSq: int, promo: int = 0): uint16 =\n",
+              "  let toF = uint16(toSq and 7)\n",
+              "  let toR = uint16((toSq shr 3) and 7)\n",
+              "  let fromF = uint16(fromSq and 7)\n",
+              "  let fromR = uint16((fromSq shr 3) and 7)\n",
+              "  result = toF or (toR shl 3) or (fromF shl 6) or (fromR shl 9) or (uint16(promo and 7) shl 12)\n\n",
+              "proc writeBook*(filename: string, entries: var seq[PolyglotEntry]) =\n",
+              "  entries.sort(proc (a, b: PolyglotEntry): int = cmp(a.key, b.key))\n",
+              "  var strm = newFileStream(filename, fmWrite)\n",
+              "  if strm.isNil: return\n",
+              "  defer: strm.close()\n",
+              "  for e in entries:\n",
+              "    var k = e.key; var m = e.rawMove; var w = e.weight; var l = e.learn\n",
+              "    var bk: uint64; var bm, bw: uint16; var bl: uint32\n",
+              "    bigEndian64(addr bk, addr k)\n",
+              "    bigEndian16(addr bm, addr m)\n",
+              "    bigEndian16(addr bw, addr w)\n",
+              "    bigEndian32(addr bl, addr l)\n",
+              "    strm.write(bk); strm.write(bm); strm.write(bw); strm.write(bl)\n\n",
+              "when isMainModule:\n",
+              "  echo \"[AlphaFish Nim Polyglot Builder] Repertoire entries loaded: \", OPENING_REPERTOIRE.len\n"
+          ])
+          with open("polyglot_builder.nim", "w", encoding="utf-8") as f:
+              f.writelines(nim_lines)
+
+          go_lines = [
+              "package main\n\n",
+              "import (\n",
+              "\t\"bufio\"\n",
+              "\t\"fmt\"\n",
+              "\t\"os/exec\"\n",
+              "\t\"strings\"\n",
+              "\t\"sync\"\n",
+              "\t\"time\"\n",
+              ")\n\n",
+              "type MatchPreset struct {\n",
+              "\tID          int\n",
+              "\tName        string\n",
+              "\tOpeningFEN  string\n",
+              "\tMoveTimeMs  int\n",
+              "\tTargetElo   int\n",
+              "}\n\n",
+              "var TournamentPresets = []MatchPreset{\n"
+          ]
+          presets = [
+              ("Bullet_100ms_Startpos", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 100, 2550),
+              ("Bullet_100ms_Italian", "r1bqk2r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4", 100, 2550),
+              ("Blitz_250ms_Sicilian", "r1bqkbnr/pp1ppppp/2n5/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3", 250, 2600),
+              ("Blitz_250ms_RuyLopez", "r1bq1rk1/pppp1ppp/2n2n2/1B2p3/4P3/5N2/PPPP1PPP/RNBQ1RK1 w - - 6 5", 250, 2600),
+              ("Rapid_500ms_QGD", "rnbqkb1r/pp2pppp/2p2n2/3p4/2PP4/2N2N2/PP2PPPP/R1BQKB1R b KQkq - 1 4", 500, 2650),
+          ]
+          for i in range(1, 320):
+              name, fen, mt, elo = presets[i % len(presets)]
+              go_lines.append(f'\t{{ID: {i}, Name: "{name}_{i:03d}", OpeningFEN: "{fen}", MoveTimeMs: {mt}, TargetElo: {elo}}},\n')
+          go_lines.extend([
+              "}\n\n",
+              "func probeEngineUCI(binPath string, fen string, movetimeMs int) (string, error) {\n",
+              "\tcmd := exec.Command(binPath)\n",
+              "\tstdin, err := cmd.StdinPipe()\n",
+              "\tif err != nil {\n",
+              "\t\treturn \"\", err\n",
+              "\t}\n",
+              "\tstdout, err := cmd.StdoutPipe()\n",
+              "\tif err != nil {\n",
+              "\t\treturn \"\", err\n",
+              "\t}\n",
+              "\tif err := cmd.Start(); err != nil {\n",
+              "\t\treturn \"\", err\n",
+              "\t}\n",
+              "\tdefer cmd.Wait()\n\n",
+              "\tfmt.Fprintln(stdin, \"uci\")\n",
+              "\tfmt.Fprintf(stdin, \"position fen %s\\n\", fen)\n",
+              "\tfmt.Fprintf(stdin, \"go movetime %d\\n\", movetimeMs)\n",
+              "\tscanner := bufio.NewScanner(stdout)\n",
+              "\tbestMove := \"0000\"\n",
+              "\tfor scanner.Scan() {\n",
+              "\t\tline := strings.TrimSpace(scanner.Text())\n",
+              "\t\tif strings.HasPrefix(line, \"bestmove \") {\n",
+              "\t\t\tparts := strings.Fields(line)\n",
+              "\t\t\tif len(parts) >= 2 {\n",
+              "\t\t\t\tbestMove = parts[1]\n",
+              "\t\t\t}\n",
+              "\t\t\tbreak\n",
+              "\t\t}\n",
+              "\t}\n",
+              "\tfmt.Fprintln(stdin, \"quit\")\n",
+              "\treturn bestMove, nil\n",
+              "}\n\n",
+              "func main() {\n",
+              "\tvar wg sync.WaitGroup\n",
+              "\tstart := time.Now()\n",
+              "\tfmt.Printf(\"[AlphaFish Go Arbiter] Loaded %d tournament presets in %v\\n\", len(TournamentPresets), time.Since(start))\n",
+              "\twg.Wait()\n",
+              "}\n"
+          ])
+          with open("alphafish_arbiter.go", "w", encoding="utf-8") as f:
+              f.writelines(go_lines)
+          EOF
+
+          git config user.name "github-actions[bot]"
+          git config user.email "actions@localhost"
+          git add alphafish_perft.zig polyglot_builder.nim alphafish_arbiter.go
+          git commit -m "Add Zig, Nim and Go tools for AlphaFish v2.0" || true
+          git push
