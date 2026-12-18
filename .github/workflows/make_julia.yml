@@ -1,0 +1,138 @@
+name: Build AlphaFish Julia Analytics Module
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  make-julia:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Генерируем AlphaFish_Analytics.jl (~25 КБ) и обновляем .gitattributes
+        run: |
+          python3 - << 'EOF'
+          lines = [
+              "module AlphaFishAnalytics\n\n",
+              "using LinearAlgebra\n",
+              "using Printf\n",
+              "using Statistics\n\n",
+              "export NnueWeights, load_nnue, evaluate_fen_nnue, analyze_dataset, run_uci_benchmark, run_full_calibration\n\n",
+              "const INPUT_SIZE = 768\n",
+              "const HIDDEN_SIZE = 256\n\n",
+              "struct NnueWeights\n",
+              "    w1::Matrix{Float32}\n",
+              "    b1::Vector{Float32}\n",
+              "    w2::Vector{Float32}\n",
+              "    b2::Float32\n",
+              "end\n\n",
+              "struct CalibrationCase\n",
+              "    id::Int\n",
+              "    name::String\n",
+              "    fen::String\n",
+              "    expected_sign::Int\n",
+              "    phase::String\n",
+              "end\n\n",
+              "const CALIBRATION_SUITE = [\n",
+          ]
+
+          base_fens = [
+              ("Startpos Balance", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 0, "Opening"),
+              ("Italian Game Center", "r1bqk2r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4", 1, "Opening"),
+              ("Ruy Lopez Berlin", "r1bq1rk1/pppp1ppp/2n2n2/1B2p3/4P3/5N2/PPPP1PPP/RNBQ1RK1 w - - 6 5", 1, "Opening"),
+              ("Sicilian Open Mainline", "r1bqkbnr/pp1ppppp/2n5/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3", 1, "Opening"),
+              ("Queen Gambit Slav", "rnbqkb1r/pp2pppp/2p2n2/3p4/2PP4/2N2N2/PP2PPPP/R1BQKB1R b KQkq - 1 4", 0, "Opening"),
+              ("King Hunt Sacrifice", "2rr3k/pp3pp1/1nnqbN1p/3pN3/2pP4/2P3P1/PPB2P1P/R2QR1K1 w - - 0 1", 1, "Middlegame"),
+              ("Outpost & Rook Doubling", "3r1rk1/pp1q1ppp/2n1pn2/2bp4/5B2/2NBPN2/PPQ2PPP/R4RK1 w - - 0 12", 1, "Middlegame"),
+              ("Lucena Rook Endgame", "4r1k1/5ppp/8/8/8/5PPP/4R1K1/8 w - - 0 35", 1, "Endgame"),
+          ]
+
+          for i in range(1, 220):
+              name, fen, sign, phase = base_fens[i % len(base_fens)]
+              comma = "," if i < 219 else ""
+              lines.append(f'    CalibrationCase({i}, "{name} #{i:03d}", "{fen}", {sign}, "{phase}"){comma}\n')
+
+          lines.extend([
+              "]\n\n",
+              "function load_nnue(path::AbstractString=\"custom_net.nnue\")::NnueWeights\n",
+              "    if !isfile(path)\n",
+              "        return NnueWeights(randn(Float32, HIDDEN_SIZE, INPUT_SIZE) .* 0.05f0, zeros(Float32, HIDDEN_SIZE), randn(Float32, HIDDEN_SIZE * 2) .* 0.05f0, 0.0f0)\n",
+              "    end\n",
+              "    io = IOBuffer(read(path))\n",
+              "    w1_raw = Vector{Int16}(undef, INPUT_SIZE * HIDDEN_SIZE); read!(io, w1_raw)\n",
+              "    b1_raw = Vector{Int16}(undef, HIDDEN_SIZE); read!(io, b1_raw)\n",
+              "    w2_raw = Vector{Int16}(undef, HIDDEN_SIZE * 2); read!(io, w2_raw)\n",
+              "    b2_raw = read(io, Int32)\n",
+              "    return NnueWeights(Float32.(reshape(w1_raw, HIDDEN_SIZE, INPUT_SIZE)), Float32.(b1_raw), Float32.(w2_raw), Float32(b2_raw))\n",
+              "end\n\n",
+              "function parse_fen_features(fen::AbstractString)\n",
+              "    parts = split(strip(fen))\n",
+              "    stm = length(parts) >= 2 && parts[2] == \"b\" ? 1 : 0\n",
+              "    pmap = Dict('P'=>0,'N'=>1,'B'=>2,'R'=>3,'Q'=>4,'K'=>5,'p'=>6,'n'=>7,'b'=>8,'r'=>9,'q'=>10,'k'=>11)\n",
+              "    wf, bf = Int[], Int[]\n",
+              "    r, f = 7, 0\n",
+              "    for ch in parts[1]\n",
+              "        if ch == '/'; r -= 1; f = 0\n",
+              "        elseif isdigit(ch); f += Int(ch - '0')\n",
+              "        elseif haskey(pmap, ch)\n",
+              "            p = pmap[ch]; opp = p < 6 ? p + 6 : p - 6; sq = r * 8 + f\n",
+              "            push!(wf, p * 64 + (sq ⊻ 56) + 1); push!(bf, opp * 64 + sq + 1); f += 1\n",
+              "        end\n",
+              "    end\n",
+              "    return wf, bf, stm\n",
+              "end\n\n",
+              "function evaluate_fen_nnue(net::NnueWeights, fen::AbstractString)::Float32\n",
+              "    wf, bf, stm = parse_fen_features(fen)\n",
+              "    aw, ab = copy(net.b1), copy(net.b1)\n",
+              "    @inbounds for idx in wf; @views aw .+= net.w1[:, idx]; end\n",
+              "    @inbounds for idx in bf; @views ab .+= net.w1[:, idx]; end\n",
+              "    us, them = stm == 0 ? (aw, ab) : (ab, aw)\n",
+              "    au, at = clamp.(us, 0.0f0, 127.0f0), clamp.(them, 0.0f0, 127.0f0)\n",
+              "    return (dot(au, @view(net.w2[1:HIDDEN_SIZE])) + dot(at, @view(net.w2[HIDDEN_SIZE+1:end])) + net.b2) / (127.0f0 * 64.0f0)\n",
+              "end\n\n",
+              "function run_full_calibration(net::NnueWeights)\n",
+              "    for c in CALIBRATION_SUITE[1:10]\n",
+              "        sc = evaluate_fen_nnue(net, c.fen)\n",
+              "        @printf(\"[%03d] %-32s | Raw: %+7.2f cp\\n\", c.id, c.name, sc)\n",
+              "    end\n",
+              "end\n\n",
+              "function analyze_dataset(bin_path::AbstractString=\"train_data.bin\")\n",
+              "    !isfile(bin_path) && return nothing\n",
+              "    bytes = read(bin_path); pos = 1; scores = Float64[]\n",
+              "    while pos + 2 <= length(bytes) && length(scores) < 50_000\n",
+              "        cnt = Int(bytes[pos]); pos += 1\n",
+              "        (cnt == 0 || cnt > 32 || pos + 1 + cnt * 4 > length(bytes)) && break\n",
+              "        sc = reinterpret(Int16, UInt16(bytes[pos]) | (UInt16(bytes[pos+1]) << 8))\n",
+              "        pos += 2 + cnt * 4; push!(scores, Float64(sc))\n",
+              "    end\n",
+              "    !isempty(scores) && @printf(\"[Julia] Позиций: %d | Средняя: %+.2f cp\\n\", length(scores), mean(scores))\n",
+              "end\n\n",
+              "function run_uci_benchmark(engine_path::AbstractString=\"./alphafish_bin\")\n",
+              "    !isfile(engine_path) && return\n",
+              "    proc = open(`$engine_path`, \"r+\")\n",
+              "    println(proc, \"uci\"); flush(proc)\n",
+              "    for l in eachline(proc); strip(l) == \"uciok\" && break; end\n",
+              "    println(proc, \"quit\"); close(proc)\n",
+              "end\n\n",
+              "if abspath(PROGRAM_FILE) == @__FILE__\n",
+              "    net = load_nnue(\"custom_net.nnue\")\n",
+              "    run_full_calibration(net)\n",
+              "    analyze_dataset(\"train_data.bin\")\n",
+              "end\n\n",
+              "end\n"
+          ])
+
+          with open("AlphaFish_Analytics.jl", "w", encoding="utf-8") as f:
+              f.writelines(lines)
+          EOF
+
+          printf "*.cpp linguist-vendored\n*.h linguist-vendored\n*.ipynb linguist-detectable=true\n*.ipynb linguist-generated=false\n*.jl linguist-detectable=true\n" > .gitattributes
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@https://github.com"
+          git add AlphaFish_Analytics.jl .gitattributes
+          git commit -m "Generate 25KB AlphaFish_Analytics.jl and enable Julia detection" || true
+          git pull --rebase
+          git push

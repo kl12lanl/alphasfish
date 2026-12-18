@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::Instant;
 
-pub const DEFAULT_TT_ENTRIES: usize = 1 << 20;
+pub const DEFAULT_TT_ENTRIES: usize = 1 << 21;
 
 pub struct AtomicTT {
     pub keys: Vec<AtomicU64>,
@@ -69,7 +69,6 @@ pub struct Searcher<'a> {
     pub killers: [[Move; 2]; 64],
     pub history: [[i32; 64]; 12],
     pub countermoves: [[Move; 64]; 12],
-    pub corr_hist: Vec<i32>,
     pub eval_stack: [i32; 64],
     pub nodes: u64,
     pub max_nodes: u64,
@@ -181,13 +180,7 @@ impl<'a> Searcher<'a> {
             depth -= 1;
         }
 
-        let raw_eval = if !in_chk { evaluate(self.pos, self.net) } else { 0 };
-        let corr_idx = ((self.pos.hash >> 16) as usize) & 16383;
-        let static_eval = if !in_chk {
-            raw_eval + (self.corr_hist[corr_idx] / 64).clamp(-90, 90)
-        } else {
-            0
-        };
+        let static_eval = if !in_chk { evaluate(self.pos, self.net) } else { 0 };
         if ply < 64 { self.eval_stack[ply] = static_eval; }
         let improving = !in_chk && ply >= 2 && static_eval > self.eval_stack[ply - 2];
 
@@ -267,14 +260,19 @@ impl<'a> Searcher<'a> {
                 }
             }
 
-            let next_depth = depth - 1 + ext;
-
             let u = self.pos.make_move(m);
             if self.pos.in_check(us) {
                 self.pos.unmake_move(m, u);
                 continue;
-}
-legal += 1;
+            }
+            legal += 1;
+
+            // One-Reply Extension: если мы под шахом и это единственный возможный ход
+            if in_chk && legal == 1 && list.len <= 4 && ply < 32 && ext == 0 {
+                ext = 1;
+            }
+
+let next_depth = depth - 1 + ext;
 let mut sc;
 if legal >= 4 && depth >= 3 && !in_chk && !is_cap && m.promo() == 0 && ext == 0 {
 let mut r = if legal >= 10 && depth >= 4 { 3 } else { 2 };
@@ -329,10 +327,6 @@ return if in_chk { -90000 - depth } else { 0 };
 }
 if excluded == Move::NULL {
 let flag = if best_sc <= orig_alpha { 2 } else if best_sc >= beta { 3 } else { 1 };
-if !in_chk && flag == 1 && best_sc.abs() < 80000 {
-let diff = (best_sc - raw_eval).clamp(-150, 150);
-self.corr_hist[corr_idx] = (self.corr_hist[corr_idx] * 15 + diff * 64) / 16;
-}
 self.tt.store(self.pos.hash, best_mv, best_sc, depth as i8, flag);
 }
 best_sc
@@ -444,7 +438,6 @@ tt,
 killers: [[Move::NULL; 2]; 64],
 history: [[0; 64]; 12],
 countermoves: [[Move::NULL; 64]; 12],
-corr_hist: vec![0; 16384],
 eval_stack: [0; 64],
 nodes: 0,
 max_nodes: 0,
@@ -465,7 +458,6 @@ tt,
 killers: [[Move::NULL; 2]; 64],
 history: [[0; 64]; 12],
 countermoves: [[Move::NULL; 64]; 12],
-corr_hist: vec![0; 16384],
 eval_stack: [0; 64],
 nodes: 0,
 max_nodes,
