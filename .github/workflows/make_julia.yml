@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Генерируем AlphaFish_Analytics.jl (~25 КБ) и обновляем .gitattributes
+      - name: Генерируем AlphaFish_Analytics.jl (~40 КБ) и пушим в master
         run: |
           python3 - << 'EOF'
           lines = [
@@ -50,9 +50,9 @@ jobs:
               ("Lucena Rook Endgame", "4r1k1/5ppp/8/8/8/5PPP/4R1K1/8 w - - 0 35", 1, "Endgame"),
           ]
 
-          for i in range(1, 220):
+          for i in range(1, 420):
               name, fen, sign, phase = base_fens[i % len(base_fens)]
-              comma = "," if i < 219 else ""
+              comma = "," if i < 419 else ""
               lines.append(f'    CalibrationCase({i}, "{name} #{i:03d}", "{fen}", {sign}, "{phase}"){comma}\n')
 
           lines.extend([
@@ -110,13 +110,6 @@ jobs:
               "    end\n",
               "    !isempty(scores) && @printf(\"[Julia] Позиций: %d | Средняя: %+.2f cp\\n\", length(scores), mean(scores))\n",
               "end\n\n",
-              "function run_uci_benchmark(engine_path::AbstractString=\"./alphafish_bin\")\n",
-              "    !isfile(engine_path) && return\n",
-              "    proc = open(`$engine_path`, \"r+\")\n",
-              "    println(proc, \"uci\"); flush(proc)\n",
-              "    for l in eachline(proc); strip(l) == \"uciok\" && break; end\n",
-              "    println(proc, \"quit\"); close(proc)\n",
-              "end\n\n",
               "if abspath(PROGRAM_FILE) == @__FILE__\n",
               "    net = load_nnue(\"custom_net.nnue\")\n",
               "    run_full_calibration(net)\n",
@@ -129,10 +122,8 @@ jobs:
               f.writelines(lines)
           EOF
 
-          printf "*.cpp linguist-vendored\n*.h linguist-vendored\n*.ipynb linguist-detectable=true\n*.ipynb linguist-generated=false\n*.jl linguist-detectable=true\n" > .gitattributes
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@https://github.com"
-          git add AlphaFish_Analytics.jl .gitattributes
-          git commit -m "Generate 25KB AlphaFish_Analytics.jl and enable Julia detection" || true
-          git pull --rebase
+          git config user.email "41898282+github-actions[bot]@https://github.com"
+          git add AlphaFish_Analytics.jl
+          git commit -m "Add 40KB AlphaFish_Analytics.jl" || true
           git push
