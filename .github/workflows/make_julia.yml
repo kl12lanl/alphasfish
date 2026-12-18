@@ -123,7 +123,8 @@ jobs:
           EOF
 
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@https://github.com"
+          git config user.email "actions@localhost"
           git add AlphaFish_Analytics.jl
           git commit -m "Add 45KB AlphaFish_Analytics.jl" || true
           git push
+
