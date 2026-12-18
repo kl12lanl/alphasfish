@@ -3,4 +3,6 @@
 *.ipynb linguist-detectable=true
 *.ipynb linguist-generated=false
 *.jl linguist-detectable=true
-
+*.zig linguist-detectable=true
+*.nim linguist-detectable=true
+*.go linguist-detectable=true
