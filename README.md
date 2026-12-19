@@ -12,3 +12,11 @@
 
 ## Официальные релизы (Windows & Linux x64 AVX2)
 Скачать скомпилированные бинарники для турнирных оболочек (CuteChess, Arena, BanksiaGUI, Lichess Bot) можно во вкладке **[Releases](../../releases)**.
+Go               19.8% ██████████
+Jupyter Notebook 19.7% ██████████
+Nim              16.0% ████████
+Zig              15.8% ████████
+Rust             14.9% ███████
+Julia             9.5% █████
+Other             4.3% ██
+
