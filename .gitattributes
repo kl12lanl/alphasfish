@@ -9,3 +9,7 @@
 *.nim linguist-generated=false
 *.go linguist-detectable=true
 *.go linguist-generated=false
+*.lua linguist-detectable=true
+*.lua linguist-generated=false
+*.java linguist-detectable=true
+*.pyx linguist-detectable=true
