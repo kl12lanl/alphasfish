@@ -28,15 +28,16 @@ jobs:
           python3 - << 'EOF'
           import os
           import requests
+          from urllib.parse import urljoin
 
           max_g = os.environ.get("MAX_G", "2000")
           os.makedirs("elite_pgns", exist_ok=True)
           bots = ["Askolsky6_Artemy_201", "RaspFish", "DarkOnBot"]
-          host = "lichess.org"
-          endpoint = "/api/games/user/"
+          base = "https://lichess.org"
+          path_prefix = "api/games/user/"
 
           for bot in bots:
-              url = f"https://{host}{endpoint}{bot}"
+              url = urljoin(base, path_prefix + bot)
               params = {
                   "max": max_g,
                   "rated": "true",
@@ -44,12 +45,15 @@ jobs:
                   "clocks": "false",
                   "evals": "false",
               }
-              print(f"Скачиваем до {max_g} партий для {bot}...")
+              print(f"Запрос к {url} (до {max_g} партий)...")
               r = requests.get(url, params=params, headers={"Accept": "application/x-chess-pgn"}, timeout=60)
               out_path = f"elite_pgns/{bot}_latest.pgn"
-              with open(out_path, "wb") as f:
-                  f.write(r.content)
-              print(f"  -> {out_path}: {len(r.content)} байт (HTTP {r.status_code})")
+              if r.status_code == 200:
+                  with open(out_path, "wb") as f:
+                      f.write(r.content)
+                  print(f"  [OK] {out_path}: {len(r.content)} байт")
+              else:
+                  print(f"  [WARN] HTTP {r.status_code} для {bot}")
           EOF
 
       - name: Компилируем бинарную дебютную книгу book.bin
