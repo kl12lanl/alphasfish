@@ -74,10 +74,10 @@ fn load_fen_into_pos(fen: &str) -> Position {
             };
             if p != NONE {
                 pos.board[sq] = p;
-                pos.pieces[p as usize].set_bit(sq);
+                pos.pieces[p as usize].0 |= 1u64 << sq;
                 let c = if p < 6 { WHITE } else { BLACK };
-                pos.occ[c].set_bit(sq);
-                pos.occ[2].set_bit(sq);
+                pos.occ[c].0 |= 1u64 << sq;
+                pos.occ[2].0 |= 1u64 << sq;
                 pos.hash ^= ZOBRIST.psq[p as usize][sq];
             }
             file += 1;
@@ -269,7 +269,8 @@ fn main() {
                             }
                         }
                         "binc" => {
-                            if i + 1 < tokens.len() {
+Используйте код с осторожностью.
+if i + 1 < tokens.len() {
 binc = tokens[i + 1].parse().unwrap_or(0);
 i += 1;
 }
