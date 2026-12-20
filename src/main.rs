@@ -1,3 +1,4 @@
+rust
 mod bb;
 mod book;
 mod eval;
@@ -8,13 +9,11 @@ mod selfplay;
 mod syzygy;
 mod trainer;
 
-use crate::book::PolyglotBook;
 use crate::eval::NnueNet;
 use crate::pos::{Move, Position, WHITE};
 use crate::search::{search_smp, AtomicTT, DEFAULT_TT_ENTRIES, MAX_SEARCH_DEPTH};
 use crate::selfplay::run_native_selfplay;
-use crate::syzygy::probe_syzygy_wdl;
-use crate::trainer::train_nnue_from_bin;
+use crate::syzygy::probe_syzygy_online;
 use std::env;
 use std::io::{self, BufRead, Write};
 use std::sync::Arc;
@@ -36,22 +35,12 @@ fn parse_uci_move(pos: &Position, uci_str: &str) -> Move {
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() > 1 {
-        match args[1].as_str() {
-            "selfplay" => {
-                let games = args.get(2).and_then(|s| s.parse::<usize>().ok()).unwrap_or(10000);
-                let threads = args.get(3).and_then(|s| s.parse::<usize>().ok()).unwrap_or(4);
-                let out = args.get(4).map(|s| s.as_str()).unwrap_or("train_data.bin");
-                run_native_selfplay(games, threads, out);
-                return;
-            }
-            "train" => {
-                let data_path = args.get(2).map(|s| s.as_str()).unwrap_or("train_data.bin");
-                let net_path = args.get(3).map(|s| s.as_str()).unwrap_or("custom_net.nnue");
-                let epochs = args.get(4).and_then(|s| s.parse::<usize>().ok()).unwrap_or(15);
-                train_nnue_from_bin(data_path, net_path, epochs);
-                return;
-            }
-            _ => {}
+        if args[1] == "selfplay" {
+            let games = args.get(2).and_then(|s| s.parse::<usize>().ok()).unwrap_or(10000);
+            let threads = args.get(3).and_then(|s| s.parse::<usize>().ok()).unwrap_or(4);
+            let out = args.get(4).map(|s| s.as_str()).unwrap_or("train_data.bin");
+            run_native_selfplay(games, threads, out);
+            return;
         }
     }
 
@@ -60,7 +49,6 @@ fn main() {
 
     let mut net = Arc::new(NnueNet::load("custom_net.nnue"));
     let mut tt = Arc::new(AtomicTT::new(DEFAULT_TT_ENTRIES));
-    let mut book = PolyglotBook::load("book.bin");
     let mut pos = Position::startpos();
 
     let mut threads: usize = 1;
@@ -128,9 +116,6 @@ fn main() {
                             "evalfile" => {
                                 net = Arc::new(NnueNet::load(opt_val));
                             }
-                            "bookfile" => {
-                                book = PolyglotBook::load(opt_val);
-                            }
                             _ => {}
                         }
                     }
@@ -153,7 +138,7 @@ fn main() {
                         idx += 1;
                     }
                     if !fen_parts.is_empty() {
-                        pos = Position::from_fen(&fen_parts.join(" "));
+                        pos = Position::from(&fen_parts.join(" "));
                     }
                 }
 
@@ -220,7 +205,10 @@ fn main() {
                         }
                         "depth" => {
                             if i + 1 < tokens.len() {
-                                max_depth = tokens[i + 1].parse::<i32>().unwrap_or(MAX_SEARCH_DEPTH).clamp(1, MAX_SEARCH_DEPTH);
+                                max_depth = tokens[i + 1]
+                                    .parse::<i32>()
+                                    .unwrap_or(MAX_SEARCH_DEPTH)
+                                    .clamp(1, MAX_SEARCH_DEPTH);
                                 i += 1;
                             }
                         }
@@ -238,30 +226,30 @@ fn main() {
                     i += 1;
                 }
 
-                // 1. Проверка встроенной дебютной книги (если не задан жёсткий поиск по глубине/узлам)
-if own_book && movetime.is_none() && max_nodes == 0 && !infinite {
-if let Some(book_mv) = book.probe(&pos) {
-writeln!(stdout, "info depth 1 score cp 0 nodes 1 nps 100000 pv {}", book_mv.to_uci()).unwrap();
-writeln!(stdout, "bestmove {}", book_mv.to_uci()).unwrap();
-stdout.flush().unwrap();
-continue;
-}
-}
-// 2. Проверка 7-фигурных таблиц Syzygy в эндшпиле
-if syzygy_enabled && movetime.is_none() && max_nodes == 0 && !infinite {
-if let Some((tb_mv, tb_score)) = probe_syzygy_wdl(&pos) {
-writeln!(stdout, "info depth 100 score cp {} nodes 1 tbhits 1 pv {}", tb_score, tb_mv.to_uci()).unwrap();
-writeln!(stdout, "bestmove {}", tb_mv.to_uci()).unwrap();
-stdout.flush().unwrap();
-continue;
-}
-}
-// 3. Точный расчёт времени на ход по часам Lichess (wtime / btime / winc / binc)
-let limit_ms: u128 = if infinite {
+                let _ = own_book;
+
+                if syzygy_enabled && movetime.is_none() && max_nodes == 0 && !infinite {
+                    if let Some((tb_mv, tb_score)) = probe_syzygy_online(&pos) {
+                        writeln!(
+                            stdout,
+                            "info depth 100 score cp {} nodes 1 tbhits 1 pv {}",
+                            tb_score,
+                            tb_mv.to_uci()
+                        )
+                        .unwrap();
+                        writeln!(stdout, "bestmove {}", tb_mv.to_uci()).unwrap();
+                        stdout.flush().unwrap();
+                        continue;
+                    }
+                }
+
+                let limit_ms: u128 = if infinite {
 3_600_000
 } else if let Some(mt) = movetime {
 mt.saturating_sub(move_overhead_ms / 2).max(15)
-} else if max_nodes > 0 || (max_depth < MAX_SEARCH_DEPTH && wtime.is_none() && btime.is_none()) {
+} else if max_nodes > 0
+|| (max_depth < MAX_SEARCH_DEPTH && wtime.is_none() && btime.is_none())
+{
 600_000
 } else {
 let (rem_ms, inc_ms) = if pos.side == WHITE {
@@ -315,7 +303,13 @@ final_mv.to_uci()
 writeln!(
 stdout,
 "info depth {} seldepth {} score cp {} nodes {} nps {} time {} pv {}",
-reached_depth, reached_depth + 2, score, total_nodes, nps, elapsed_ms, mv_str
+reached_depth,
+reached_depth + 2,
+score,
+total_nodes,
+nps,
+elapsed_ms,
+mv_str
 )
 .unwrap();
 writeln!(stdout, "bestmove {}", mv_str).unwrap();
