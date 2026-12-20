@@ -1,3 +1,4 @@
+mod bb;
 mod book;
 mod eval;
 mod movegen;
@@ -77,7 +78,7 @@ fn load_fen_into_pos(fen: &str) -> Position {
                 let c = if p < 6 { WHITE } else { BLACK };
                 pos.occ[c].set_bit(sq);
                 pos.occ[2].set_bit(sq);
-                pos.hash ^= ZOBRIST.pieces[p as usize][sq];
+                pos.hash ^= ZOBRIST.psq[p as usize][sq];
             }
             file += 1;
         }
@@ -119,8 +120,8 @@ fn load_fen_into_pos(fen: &str) -> Position {
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() > 1 && args[1] == "selfplay" {
-        let games = args.get(2).and_then(|s| s.parse::<usize>().ok()).unwrap_or(10000);
-        let threads = args.get(3).and_then(|s| s.parse::<usize>().ok()).unwrap_or(4);
+        let games: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(10000);
+        let threads: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(4);
         let out = args.get(4).map(|s| s.as_str()).unwrap_or("train_data.bin");
         run_native_selfplay(games, threads, out);
         return;
@@ -251,52 +252,50 @@ fn main() {
                     match tokens[i] {
                         "wtime" => {
                             if i + 1 < tokens.len() {
-                                wtime = tokens[i + 1].parse::<u128>().ok();
+                                wtime = tokens[i + 1].parse().ok();
                                 i += 1;
                             }
                         }
                         "btime" => {
                             if i + 1 < tokens.len() {
-                                btime = tokens[i + 1].parse::<u128>().ok();
+                                btime = tokens[i + 1].parse().ok();
                                 i += 1;
                             }
                         }
                         "winc" => {
                             if i + 1 < tokens.len() {
-                                winc = tokens[i + 1].parse::<u128>().unwrap_or(0);
+                                winc = tokens[i + 1].parse().unwrap_or(0);
                                 i += 1;
                             }
                         }
                         "binc" => {
-if i + 1 < tokens.len() {
-binc = tokens[i + 1].parse::().unwrap_or(0);
+                            if i + 1 < tokens.len() {
+binc = tokens[i + 1].parse().unwrap_or(0);
 i += 1;
 }
 }
 "movestogo" => {
 if i + 1 < tokens.len() {
-movestogo = tokens[i + 1].parse::().ok();
+movestogo = tokens[i + 1].parse().ok();
 i += 1;
 }
 }
 "movetime" => {
 if i + 1 < tokens.len() {
-movetime = tokens[i + 1].parse::().ok();
+movetime = tokens[i + 1].parse().ok();
 i += 1;
 }
 }
 "depth" => {
 if i + 1 < tokens.len() {
-max_depth = tokens[i + 1]
-.parse::()
-.unwrap_or(MAX_SEARCH_DEPTH)
-.clamp(1, MAX_SEARCH_DEPTH);
+let d: i32 = tokens[i + 1].parse().unwrap_or(MAX_SEARCH_DEPTH);
+max_depth = d.clamp(1, MAX_SEARCH_DEPTH);
 i += 1;
 }
 }
 "nodes" => {
 if i + 1 < tokens.len() {
-max_nodes = tokens[i + 1].parse::().unwrap_or(0);
+max_nodes = tokens[i + 1].parse().unwrap_or(0);
 i += 1;
 }
 }
