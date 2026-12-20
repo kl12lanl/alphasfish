@@ -22,17 +22,35 @@ jobs:
           pip install chess requests
 
       - name: Скачиваем свежие партии Askolsky6_Artemy_201, RaspFish и DarkOnBot с Lichess
+        env:
+          MAX_G: ${{ github.event.inputs.games_per_bot }}
         run: |
-          MAX_G="${{ github.event.inputs.games_per_bot }}"
-          mkdir -p elite_pgns
-          for BOT in Askolsky6_Artemy_201 RaspFish DarkOnBot; do
-            echo "Скачиваем до ${MAX_G} партий для ${BOT}..."
-            URL="https://lichess.org{BOT}?max=${MAX_G}&rated=true&perfType=bullet,blitz,rapid&clocks=false&evals=false"
-            curl -sS -L "$URL" \
-              -H "Accept: application/x-chess-pgn" \
-              -o "elite_pgns/${BOT}_latest.pgn" || true
-          done
-          ls -lh elite_pgns/
+          python3 - << 'EOF'
+          import os
+          import requests
+
+          max_g = os.environ.get("MAX_G", "2000")
+          os.makedirs("elite_pgns", exist_ok=True)
+          bots = ["Askolsky6_Artemy_201", "RaspFish", "DarkOnBot"]
+          host = "lichess.org"
+          endpoint = "/api/games/user/"
+
+          for bot in bots:
+              url = f"https://{host}{endpoint}{bot}"
+              params = {
+                  "max": max_g,
+                  "rated": "true",
+                  "perfType": "bullet,blitz,rapid",
+                  "clocks": "false",
+                  "evals": "false",
+              }
+              print(f"Скачиваем до {max_g} партий для {bot}...")
+              r = requests.get(url, params=params, headers={"Accept": "application/x-chess-pgn"}, timeout=60)
+              out_path = f"elite_pgns/{bot}_latest.pgn"
+              with open(out_path, "wb") as f:
+                  f.write(r.content)
+              print(f"  -> {out_path}: {len(r.content)} байт (HTTP {r.status_code})")
+          EOF
 
       - name: Компилируем бинарную дебютную книгу book.bin
         run: |
