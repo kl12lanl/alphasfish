@@ -1,0 +1,47 @@
+name: Build Elite Polyglot Book (Askolsky6 + RaspFish + DarkOnBot)
+
+on:
+  workflow_dispatch:
+    inputs:
+      games_per_bot:
+        description: "Сколько последних партий скачать с Lichess для каждого бота"
+        required: true
+        default: "300"
+
+permissions:
+  contents: write
+
+jobs:
+  build-book:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Устанавливаем python-chess и requests
+        run: |
+          pip install chess requests
+
+      - name: Скачиваем свежие партии Askolsky6_Artemy_201, RaspFish и DarkOnBot с Lichess
+        run: |
+          MAX_G="${{ github.event.inputs.games_per_bot }}"
+          mkdir -p elite_pgns
+          for BOT in Askolsky6_Artemy_201 RaspFish DarkOnBot; do
+            echo "Скачиваем до ${MAX_G} партий для ${BOT}..."
+            curl -s "https://lichess.org{BOT}?max=${MAX_G}&rated=true&perfType=bullet,blitz,rapid&clocks=false&evals=false" \
+              -H "Accept: application/x-chess-pgn" \
+              -o "elite_pgns/${BOT}_latest.pgn" || true
+          done
+          ls -lh elite_pgns/
+
+      - name: Компилируем бинарную дебютную книгу book.bin
+        run: |
+          python3 python/build_elite_book.py
+
+      - name: Сохраняем book.bin в репозиторий
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "actions@localhost"
+          git add book.bin
+          git commit -m "Update elite Polyglot book.bin from Askolsky6_Artemy_201 & RaspFish games" || true
+          git push
+          # end
