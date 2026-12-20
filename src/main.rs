@@ -1,4 +1,3 @@
-rust
 mod bb;
 mod book;
 mod eval;
@@ -21,8 +20,8 @@ use std::time::Instant;
 
 fn parse_uci_move(pos: &Position, uci_str: &str) -> Move {
     let mut list = crate::movegen::MoveList::new();
-    let empty_hist = [[0i32; 64]; 12];
-    pos.generate_moves(&mut list, false, Move::NULL, Move::NULL, Move::NULL, &empty_hist);
+    let zero_hist = [[0i32; 64]; 12];
+    pos.generate_moves(&mut list, false, Move::NULL, Move::NULL, Move::NULL, &zero_hist);
     for i in 0..list.len {
         let m = list.list[i].mv;
         if m.to_uci() == uci_str {
@@ -280,8 +279,8 @@ let final_mv = if best_mv != Move::NULL {
 best_mv
 } else {
 let mut list = crate::movegen::MoveList::new();
-let empty_hist = [[0i32; 64]; 12];
-pos.generate_moves(&mut list, false, Move::NULL, Move::NULL, Move::NULL, ∅_hist);
+let zero_hist = [[0i32; 64]; 12];
+pos.generate_moves(&mut list, false, Move::NULL, Move::NULL, Move::NULL, &zero_hist);
 let mut fallback = Move::NULL;
 for j in 0..list.len {
 let m = list.list[j].mv;
