@@ -1,4 +1,3 @@
-mod bb;
 mod book;
 mod eval;
 mod movegen;
@@ -8,8 +7,9 @@ mod selfplay;
 mod syzygy;
 mod trainer;
 
+use crate::bb::Bitboard;
 use crate::eval::NnueNet;
-use crate::pos::{Move, Position, WHITE};
+use crate::pos::{Move, Position, BLACK, NONE, WHITE, ZOBRIST};
 use crate::search::{search_smp, AtomicTT, DEFAULT_TT_ENTRIES, MAX_SEARCH_DEPTH};
 use crate::selfplay::run_native_selfplay;
 use crate::syzygy::probe_syzygy_online;
@@ -31,16 +31,99 @@ fn parse_uci_move(pos: &Position, uci_str: &str) -> Move {
     Move::NULL
 }
 
+fn load_fen_into_pos(fen: &str) -> Position {
+    let mut pos = Position::startpos();
+    pos.board = [NONE; 64];
+    pos.pieces = [Bitboard(0); 12];
+    pos.occ = [Bitboard(0); 3];
+    pos.castle = 0;
+    pos.ep = -1;
+    pos.hash = 0;
+    pos.history.clear();
+
+    let parts: Vec<&str> = fen.split_whitespace().collect();
+    if parts.is_empty() {
+        return Position::startpos();
+    }
+
+    let mut rank: i32 = 7;
+    let mut file: i32 = 0;
+    for ch in parts[0].chars() {
+        if ch == '/' {
+            rank -= 1;
+            file = 0;
+        } else if let Some(d) = ch.to_digit(10) {
+            file += d as i32;
+        } else if rank >= 0 && file < 8 {
+            let sq = (rank * 8 + file) as usize;
+            let p: u8 = match ch {
+                'P' => 0,
+                'N' => 1,
+                'B' => 2,
+                'R' => 3,
+                'Q' => 4,
+                'K' => 5,
+                'p' => 6,
+                'n' => 7,
+                'b' => 8,
+                'r' => 9,
+                'q' => 10,
+                'k' => 11,
+                _ => NONE,
+            };
+            if p != NONE {
+                pos.board[sq] = p;
+                pos.pieces[p as usize].set_bit(sq);
+                let c = if p < 6 { WHITE } else { BLACK };
+                pos.occ[c].set_bit(sq);
+                pos.occ[2].set_bit(sq);
+                pos.hash ^= ZOBRIST.pieces[p as usize][sq];
+            }
+            file += 1;
+        }
+    }
+
+    pos.side = if parts.get(1).copied() == Some("b") { BLACK } else { WHITE };
+    if pos.side == BLACK {
+        pos.hash ^= ZOBRIST.side;
+    }
+
+    if let Some(&c_str) = parts.get(2) {
+        for ch in c_str.chars() {
+            match ch {
+                'K' => pos.castle |= 1,
+                'Q' => pos.castle |= 2,
+                'k' => pos.castle |= 4,
+                'q' => pos.castle |= 8,
+                _ => {}
+            }
+        }
+    }
+    pos.hash ^= ZOBRIST.castle[pos.castle as usize];
+
+    if let Some(&ep_str) = parts.get(3) {
+        if ep_str.len() == 2 {
+            let bytes = ep_str.as_bytes();
+            if bytes[0] >= b'a' && bytes[0] <= b'h' && bytes[1] >= b'1' && bytes[1] <= b'8' {
+                let f = (bytes[0] - b'a') as i8;
+                let r = (bytes[1] - b'1') as i8;
+                pos.ep = r * 8 + f;
+                pos.hash ^= ZOBRIST.ep[pos.ep as usize];
+            }
+        }
+    }
+
+    pos
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
-    if args.len() > 1 {
-        if args[1] == "selfplay" {
-            let games = args.get(2).and_then(|s| s.parse::<usize>().ok()).unwrap_or(10000);
-            let threads = args.get(3).and_then(|s| s.parse::<usize>().ok()).unwrap_or(4);
-            let out = args.get(4).map(|s| s.as_str()).unwrap_or("train_data.bin");
-            run_native_selfplay(games, threads, out);
-            return;
-        }
+    if args.len() > 1 && args[1] == "selfplay" {
+        let games = args.get(2).and_then(|s| s.parse::<usize>().ok()).unwrap_or(10000);
+        let threads = args.get(3).and_then(|s| s.parse::<usize>().ok()).unwrap_or(4);
+        let out = args.get(4).map(|s| s.as_str()).unwrap_or("train_data.bin");
+        run_native_selfplay(games, threads, out);
+        return;
     }
 
     let stdin = io::stdin();
@@ -137,7 +220,7 @@ fn main() {
                         idx += 1;
                     }
                     if !fen_parts.is_empty() {
-                        pos = Position::from(&fen_parts.join(" "));
+                        pos = load_fen_into_pos(&fen_parts.join(" "));
                     }
                 }
 
@@ -185,64 +268,55 @@ fn main() {
                             }
                         }
                         "binc" => {
-                            if i + 1 < tokens.len() {
-                                binc = tokens[i + 1].parse::<u128>().unwrap_or(0);
-                                i += 1;
-                            }
-                        }
-                        "movestogo" => {
-                            if i + 1 < tokens.len() {
-                                movestogo = tokens[i + 1].parse::<u128>().ok();
-                                i += 1;
-                            }
-                        }
-                        "movetime" => {
-                            if i + 1 < tokens.len() {
-                                movetime = tokens[i + 1].parse::<u128>().ok();
-                                i += 1;
-                            }
-                        }
-                        "depth" => {
-                            if i + 1 < tokens.len() {
-                                max_depth = tokens[i + 1]
-                                    .parse::<i32>()
-                                    .unwrap_or(MAX_SEARCH_DEPTH)
-                                    .clamp(1, MAX_SEARCH_DEPTH);
-                                i += 1;
-                            }
-                        }
-                        "nodes" => {
-                            if i + 1 < tokens.len() {
-                                max_nodes = tokens[i + 1].parse::<u64>().unwrap_or(0);
-                                i += 1;
-                            }
-                        }
-                        "infinite" => {
-                            infinite = true;
-                        }
-                        _ => {}
-                    }
-                    i += 1;
-                }
-
-                let _ = own_book;
-
-                if syzygy_enabled && movetime.is_none() && max_nodes == 0 && !infinite {
-                    if let Some((tb_mv, tb_score)) = probe_syzygy_online(&pos) {
-                        writeln!(
-                            stdout,
-                            "info depth 100 score cp {} nodes 1 tbhits 1 pv {}",
-                            tb_score,
-                            tb_mv.to_uci()
-                        )
-                        .unwrap();
-                        writeln!(stdout, "bestmove {}", tb_mv.to_uci()).unwrap();
-                        stdout.flush().unwrap();
-                        continue;
-                    }
-                }
-
-                let limit_ms: u128 = if infinite {
+if i + 1 < tokens.len() {
+binc = tokens[i + 1].parse::().unwrap_or(0);
+i += 1;
+}
+}
+"movestogo" => {
+if i + 1 < tokens.len() {
+movestogo = tokens[i + 1].parse::().ok();
+i += 1;
+}
+}
+"movetime" => {
+if i + 1 < tokens.len() {
+movetime = tokens[i + 1].parse::().ok();
+i += 1;
+}
+}
+"depth" => {
+if i + 1 < tokens.len() {
+max_depth = tokens[i + 1]
+.parse::()
+.unwrap_or(MAX_SEARCH_DEPTH)
+.clamp(1, MAX_SEARCH_DEPTH);
+i += 1;
+}
+}
+"nodes" => {
+if i + 1 < tokens.len() {
+max_nodes = tokens[i + 1].parse::().unwrap_or(0);
+i += 1;
+}
+}
+"infinite" => {
+infinite = true;
+}
+_ => {}
+}
+i += 1;
+}
+let _ = own_book;
+if syzygy_enabled && movetime.is_none() && max_nodes == 0 && !infinite {
+if let Some(tb_uci) = probe_syzygy_online(&pos) {
+writeln!(stdout, "info depth 100 score cp 0 nodes 1 tbhits 1 pv {}", tb_uci).unwrap();
+writeln!(stdout, "bestmove {}", tb_uci).unwrap();
+stdout.flush().unwrap();
+continue;
+}
+}
+let limit_ms: u128 = if infinite {
 3_600_000
 } else if let Some(mt) = movetime {
 mt.saturating_sub(move_overhead_ms / 2).max(15)
