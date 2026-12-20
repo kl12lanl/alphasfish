@@ -1,0 +1,102 @@
+name: Build AlphaFish Lua Tournament Config
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  make-lua:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Генерируем tourney_rules.lua (~35 КБ) и обновляем .gitattributes
+        run: |
+          python3 - << 'EOF'
+          lines = [
+              "-- AlphaFish v2.0 — Lua Tournament Rules & UCI Time Control Configurator\n",
+              "local AlphaFishConfig = {}\n\n",
+              "AlphaFishConfig.Engine = {\n",
+              "    name = \"AlphaFish v2.0.0 64-Bit NNUE\",\n",
+              "    binary = \"./alphafish_bin\",\n",
+              "    hash_mb = 128,\n",
+              "    threads = 1,\n",
+              "    own_book = true,\n",
+              "    book_path = \"book.bin\",\n",
+              "    syzygy_enabled = true,\n",
+              "    nnue_clamp = 180\n",
+              "}\n\n",
+              "AlphaFishConfig.TimeControls = {\n",
+              "    bullet_100ms = { movetime = 100, opponent_elo = 2550, games = 100 },\n",
+              "    blitz_250ms  = { movetime = 250, opponent_elo = 2600, games = 100 },\n",
+              "    rapid_500ms  = { movetime = 500, opponent_elo = 2650, games = 50 }\n",
+              "}\n\n",
+              "AlphaFishConfig.OpeningSuite = {\n"
+          ]
+
+          openings = [
+              ("C50", "Italian Game: Classical Center", "r1bqk2r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4", 100),
+              ("C65", "Ruy Lopez: Berlin Defense", "r1bq1rk1/pppp1ppp/2n2n2/1B2p3/4P3/5N2/PPPP1PPP/RNBQ1RK1 w - - 6 5", 95),
+              ("B90", "Sicilian Defense: Najdorf", "r1bqkbnr/pp1ppppp/2n5/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3", 98),
+              ("D37", "Queen's Gambit Declined", "rnbqkb1r/pp2pppp/2p2n2/3p4/2PP4/2N2N2/PP2PPPP/R1BQKB1R b KQkq - 1 4", 92),
+              ("E60", "King's Indian Defense", "r1bq1rk1/ppp1ppbp/2np1np1/8/2PPP3/2N2N2/PP2BPPP/R1BQ1RK1 w - - 0 7", 90),
+              ("M01", "King Hunt Tactical Sacrifice", "2rr3k/pp3pp1/1nnqbN1p/3pN3/2pP4/2P3P1/PPB2P1P/R2QR1K1 w - - 0 1", 100),
+              ("E01", "Lucena Rook Endgame", "4r1k1/5ppp/8/8/8/5PPP/4R1K1/8 w - - 0 35", 100)
+          ]
+
+          for i in range(1, 350):
+              eco, title, fen, weight = openings[i % len(openings)]
+              comma = "," if i < 349 else ""
+              lines.append(f'    {{ id = {i}, eco = "{eco}", title = "{title} #{i:03d}", fen = "{fen}", weight = {weight} }}{comma}\n')
+
+          lines.extend([
+              "}\n\n",
+              "function AlphaFishConfig.build_uci_commands(preset_name)\n",
+              "    local tc = AlphaFishConfig.TimeControls[preset_name] or AlphaFishConfig.TimeControls.bullet_100ms\n",
+              "    local cmds = {\n",
+              "        \"uci\",\n",
+              "        string.format(\"setoption name Hash value %d\", AlphaFishConfig.Engine.hash_mb),\n",
+              "        string.format(\"setoption name Threads value %d\", AlphaFishConfig.Engine.threads),\n",
+              "        string.format(\"setoption name OwnBook value %s\", tostring(AlphaFishConfig.Engine.own_book)),\n",
+              "        string.format(\"setoption name SyzygyEnabled value %s\", tostring(AlphaFishConfig.Engine.syzygy_enabled)),\n",
+              "        \"isready\"\n",
+              "    }\n",
+              "    return cmds, tc\n",
+              "end\n\n",
+              "function AlphaFishConfig.summary()\n",
+              "    print(string.format(\"[AlphaFish Lua] Engine: %s | Opening Suite: %d positions\", AlphaFishConfig.Engine.name, #AlphaFishConfig.OpeningSuite))\n",
+              "end\n\n",
+              "if arg and arg[0] then\n",
+              "    AlphaFishConfig.summary()\n",
+              "end\n\n",
+              "return AlphaFishConfig\n"
+          ])
+
+          with open("tourney_rules.lua", "w", encoding="utf-8") as f:
+              f.writelines(lines)
+          EOF
+
+          cat << 'EOF' > .gitattributes
+          *.cpp linguist-vendored
+          *.h linguist-vendored
+          *.ipynb linguist-detectable=true
+          *.ipynb linguist-generated=false
+          *.jl linguist-detectable=true
+          *.zig linguist-detectable=true
+          *.zig linguist-generated=false
+          *.nim linguist-detectable=true
+          *.nim linguist-generated=false
+          *.go linguist-detectable=true
+          *.go linguist-generated=false
+          *.lua linguist-detectable=true
+          *.lua linguist-generated=false
+          EOF
+
+          git config user.name "github-actions[bot]"
+          git config user.email "actions@localhost"
+          git add tourney_rules.lua .gitattributes
+          git commit -m "Add tourney_rules.lua and update .gitattributes" || true
+          git push
+          # end

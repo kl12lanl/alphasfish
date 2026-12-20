@@ -4,5 +4,8 @@
 *.ipynb linguist-generated=false
 *.jl linguist-detectable=true
 *.zig linguist-detectable=true
+*.zig linguist-generated=false
 *.nim linguist-detectable=true
+*.nim linguist-generated=false
 *.go linguist-detectable=true
+*.go linguist-generated=false

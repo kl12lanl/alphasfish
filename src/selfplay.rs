@@ -1,7 +1,7 @@
 use crate::eval::NnueNet;
 use crate::movegen::MoveList;
 use crate::pos::{Move, Position};
-use crate::search::{AtomicTT, Searcher};
+use crate::search::{AtomicTT, Searcher, MAX_PLY};
 use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -87,10 +87,10 @@ fn play_binary_game(
             pos: &mut pos,
             net,
             tt,
-            killers: [[Move::NULL; 2]; 64],
+            killers: [[Move::NULL; 2]; MAX_PLY],
             history: [[0; 64]; 12],
             countermoves: [[Move::NULL; 64]; 12],
-            eval_stack: [0; 64],
+            eval_stack: [0; MAX_PLY],
             nodes: 0,
             max_nodes,
             start_time: Instant::now(),

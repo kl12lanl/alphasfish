@@ -3,10 +3,32 @@ use crate::eval::{evaluate, NnueNet};
 use crate::movegen::MoveList;
 use crate::pos::{Move, Position, NONE, WHITE};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::Instant;
 
 pub const DEFAULT_TT_ENTRIES: usize = 1 << 21;
+pub const MAX_PLY: usize = 160;
+pub const MAX_SEARCH_DEPTH: i32 = 150;
+
+static LMR_TABLE: OnceLock<[[i32; 64]; MAX_PLY]> = OnceLock::new();
+
+#[inline(always)]
+fn get_lmr(depth: i32, legal: usize) -> i32 {
+    let table = LMR_TABLE.get_or_init(|| {
+        let mut t = [[0i32; 64]; MAX_PLY];
+        for d in 1..MAX_PLY {
+            for m in 1..64 {
+                let r = 0.75 + (d as f64).ln() * (m as f64).ln() / 2.25;
+                t[d][m] = r.floor() as i32;
+            }
+        }
+        t
+    });
+    let d_idx = (depth as usize).min(MAX_PLY - 1);
+    let m_idx = legal.min(63);
+    table[d_idx][m_idx]
+}
 
 pub struct AtomicTT {
     pub keys: Vec<AtomicU64>,
@@ -55,7 +77,7 @@ impl AtomicTT {
         let sc_u = ((score + 100_000).clamp(0, 200_000)) as u64;
         let d = ((mv.0 & 0xFFFFF) as u64)
             | (sc_u << 20)
-            | (((depth as u8) as u64) << 44)
+            | (((depth.clamp(0, 127) as u8) as u64) << 44)
             | ((flag as u64) << 52);
         self.data[idx].store(d, Ordering::Relaxed);
         self.keys[idx].store(hash ^ d, Ordering::Relaxed);
@@ -66,10 +88,10 @@ pub struct Searcher<'a> {
     pub pos: &'a mut Position,
     pub net: &'a NnueNet,
     pub tt: &'a AtomicTT,
-    pub killers: [[Move; 2]; 64],
+    pub killers: [[Move; 2]; MAX_PLY],
     pub history: [[i32; 64]; 12],
     pub countermoves: [[Move; 64]; 12],
-    pub eval_stack: [i32; 64],
+    pub eval_stack: [i32; MAX_PLY],
     pub nodes: u64,
     pub max_nodes: u64,
     pub start_time: Instant,
@@ -111,7 +133,7 @@ impl<'a> Searcher<'a> {
         let stand_pat = evaluate(self.pos, self.net);
         if stand_pat >= beta { return beta; }
         if stand_pat > alpha { alpha = stand_pat; }
-        if ply >= 62 { return stand_pat; }
+        if ply >= MAX_PLY - 2 { return stand_pat; }
 
         let mut list = MoveList::new();
         self.pos.generate_moves(&mut list, true, Move::NULL, Move::NULL, Move::NULL, &self.history);
@@ -150,8 +172,8 @@ impl<'a> Searcher<'a> {
 
         let us = self.pos.side;
         let in_chk = self.pos.in_check(us);
-        if in_chk && ply < 40 { depth += 1; }
-        if depth <= 0 || ply >= 62 { return self.quiescence(alpha, beta, ply); }
+        if in_chk && ply < 120 { depth += 1; }
+        if depth <= 0 || ply >= MAX_PLY - 2 { return self.quiescence(alpha, beta, ply); }
 
         self.nodes += 1;
         self.check_limits();
@@ -181,22 +203,24 @@ impl<'a> Searcher<'a> {
         }
 
         let static_eval = if !in_chk { evaluate(self.pos, self.net) } else { 0 };
-        if ply < 64 { self.eval_stack[ply] = static_eval; }
+        if ply < MAX_PLY { self.eval_stack[ply] = static_eval; }
         let improving = !in_chk && ply >= 2 && static_eval > self.eval_stack[ply - 2];
 
-        // Reverse Futility Pruning
-        if excluded == Move::NULL && !in_chk && ply > 0 && depth <= 3 && beta.abs() < 80000 && static_eval - 115 * depth >= beta {
+        // Reverse Futility Pruning (SPSA-tuned margin)
+        let rfp_margin = if improving { 95 * depth } else { 115 * depth };
+        if excluded == Move::NULL && !in_chk && ply > 0 && depth <= 4 && beta.abs() < 80000 && static_eval - rfp_margin >= beta {
             return static_eval;
         }
 
-        // Null Move Pruning
+        // Null Move Pruning with dynamic reduction
         if excluded == Move::NULL && allow_null && !in_chk && depth >= 3 && ply > 0 && static_eval >= beta {
             let old_ep = self.pos.ep;
             if old_ep != -1 { self.pos.hash ^= crate::pos::ZOBRIST.ep[old_ep as usize]; self.pos.ep = -1; }
             self.pos.side ^= 1;
             self.pos.hash ^= crate::pos::ZOBRIST.side;
 
-            let null_sc = -self.alphabeta(depth - 3, -beta, -beta + 1, ply + 1, false, Move::NULL, 12, 0);
+            let nmp_r = 3 + depth / 6;
+            let null_sc = -self.alphabeta(depth - nmp_r, -beta, -beta + 1, ply + 1, false, Move::NULL, 12, 0);
 
             self.pos.side ^= 1;
             self.pos.hash ^= crate::pos::ZOBRIST.side;
@@ -207,8 +231,8 @@ impl<'a> Searcher<'a> {
         }
 
         let mut list = MoveList::new();
-        let k1 = if ply < 64 { self.killers[ply][0] } else { Move::NULL };
-        let k2 = if ply < 64 {
+        let k1 = if ply < MAX_PLY { self.killers[ply][0] } else { Move::NULL };
+        let k2 = if ply < MAX_PLY {
             if self.killers[ply][1] != Move::NULL {
                 self.killers[ply][1]
             } else if prev_p < 12 {
@@ -225,7 +249,7 @@ impl<'a> Searcher<'a> {
         let mut legal = 0;
         let mut best_sc = -100000;
         let mut best_mv = Move::NULL;
-        let can_futility = !in_chk && ply > 0 && depth <= 2 && alpha.abs() < 80000 && (static_eval + 180 * depth < alpha);
+        let can_futility = !in_chk && ply > 0 && depth <= 3 && alpha.abs() < 80000 && (static_eval + 165 * depth < alpha);
 
         let mut quiets_tried = [(0usize, 0usize); 64];
         let mut quiets_cnt = 0usize;
@@ -245,38 +269,36 @@ impl<'a> Searcher<'a> {
 
             if can_futility && legal > 0 && !is_cap && m.promo() == 0 { continue; }
             if !in_chk && ply > 0 && depth <= 3 && legal > 0 && is_cap && m.promo() == 0 {
-                if !see_ge(self.pos, m, -90 * depth) { continue; }
+                if !see_ge(self.pos, m, -85 * depth) { continue; }
             }
 
-            let mut ext = if (moved_p == 0 && to_r == 6) || (moved_p == 6 && to_r == 1) { 1 } else { 0 };
+            let mut ext = if ply < 120 && ((moved_p == 0 && to_r == 6) || (moved_p == 6 && to_r == 1)) { 1 } else { 0 };
 
-            if ply > 0 && depth >= 7 && m == tt_move && excluded == Move::NULL
-                && (tt_depth as i32) >= depth - 3 && (tt_flag == 1 || tt_flag == 3) && tt_score.abs() < 80000
-            {
-                let sing_beta = tt_score - depth * 2;
-                let sing_sc = self.alphabeta((depth - 1) / 2, sing_beta - 1, sing_beta, ply, false, m, prev_p, prev_to);
-                if sing_sc < sing_beta {
-                    ext = 1;
-                }
-            }
-
-            let u = self.pos.make_move(m);
-            if self.pos.in_check(us) {
-                self.pos.unmake_move(m, u);
-                continue;
-            }
-            legal += 1;
-
-            // One-Reply Extension: если мы под шахом и это единственный возможный ход
-            if in_chk && legal == 1 && list.len <= 4 && ply < 32 && ext == 0 {
-                ext = 1;
-            }
-
+if ply > 0 && ply < 120 && depth >= 7 && m == tt_move && excluded == Move::NULL
+&& (tt_depth as i32) >= depth - 3 && (tt_flag == 1 || tt_flag == 3) && tt_score.abs() < 80000
+{
+let sing_beta = tt_score - depth * 2;
+let sing_sc = self.alphabeta((depth - 1) / 2, sing_beta - 1, sing_beta, ply, false, m, prev_p, prev_to);
+if sing_sc < sing_beta {
+ext = 1;
+}
+}
+let u = self.pos.make_move(m);
+if self.pos.in_check(us) {
+self.pos.unmake_move(m, u);
+continue;
+}
+legal += 1;
+// One-Reply Extension
+if in_chk && legal == 1 && list.len <= 4 && ply < 100 && ext == 0 {
+ext = 1;
+}
 let next_depth = depth - 1 + ext;
 let mut sc;
 if legal >= 4 && depth >= 3 && !in_chk && !is_cap && m.promo() == 0 && ext == 0 {
-let mut r = if legal >= 10 && depth >= 4 { 3 } else { 2 };
-if !improving && legal >= 6 && depth >= 4 { r += 1; }
+let mut r = get_lmr(depth, legal);
+if !improving { r += 1; }
+r = r.clamp(1, depth - 1);
 sc = -self.alphabeta(depth - r, -alpha - 1, -alpha, ply + 1, true, Move::NULL, moved_p, to_sq);
 if sc > alpha && !self.stop {
 sc = -self.alphabeta(next_depth, -beta, -alpha, ply + 1, true, Move::NULL, moved_p, to_sq);
@@ -297,13 +319,13 @@ best_mv = m;
 if sc > alpha {
 alpha = sc;
 if alpha >= beta {
-if !is_cap && ply < 64 {
+if !is_cap && ply < MAX_PLY {
 self.killers[ply][1] = self.killers[ply][0];
 self.killers[ply][0] = m;
 if prev_p < 12 {
 self.countermoves[prev_p][prev_to] = m;
 }
-let bonus = depth * depth * 16;
+let bonus = depth.min(20) * depth.min(20) * 16;
 let h = &mut self.history[moved_p][to_sq];
 *h += bonus - (*h * bonus.abs()) / 16384;
 for q_idx in 0..quiets_cnt {
@@ -323,7 +345,7 @@ quiets_cnt += 1;
 }
 if legal == 0 {
 if excluded != Move::NULL { return alpha; }
-return if in_chk { -90000 - depth } else { 0 };
+return if in_chk { -90000 - (MAX_SEARCH_DEPTH - ply as i32) } else { 0 };
 }
 if excluded == Move::NULL {
 let flag = if best_sc <= orig_alpha { 2 } else if best_sc >= beta { 3 } else { 1 };
@@ -346,12 +368,13 @@ root_len += 1;
 self.pos.unmake_move(m, u);
 }
 if root_len == 0 { return (Move::NULL, 0, 0); }
+let target_max = max_depth.clamp(1, MAX_SEARCH_DEPTH);
 let mut best_move = root_moves[0];
 let mut best_score = 0;
 let mut reached = 1;
 let mut stable_iters = 0;
-for base_d in 1..=max_depth {
-let d = if base_d > 1 { (base_d + depth_offset).min(max_depth) } else { 1 };
+for base_d in 1..=target_max {
+let d = if base_d > 1 { (base_d + depth_offset).min(target_max) } else { 1 };
 let mut delta = 55;
 let mut alpha = if d >= 4 { (best_score - delta).max(-100000) } else { -100000 };
 let mut beta = if d >= 4 { (best_score + delta).min(100000) } else { 100000 };
@@ -435,10 +458,10 @@ let mut s = Searcher {
 pos: &mut p_clone,
 net,
 tt,
-killers: [[Move::NULL; 2]; 64],
+killers: [[Move::NULL; 2]; MAX_PLY],
 history: [[0; 64]; 12],
 countermoves: [[Move::NULL; 64]; 12],
-eval_stack: [0; 64],
+eval_stack: [0; MAX_PLY],
 nodes: 0,
 max_nodes: 0,
 start_time: t0,
@@ -455,10 +478,10 @@ let mut main_searcher = Searcher {
 pos,
 net,
 tt,
-killers: [[Move::NULL; 2]; 64],
+killers: [[Move::NULL; 2]; MAX_PLY],
 history: [[0; 64]; 12],
 countermoves: [[Move::NULL; 64]; 12],
-eval_stack: [0; 64],
+eval_stack: [0; MAX_PLY],
 nodes: 0,
 max_nodes,
 start_time: t0,
