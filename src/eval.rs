@@ -1,4 +1,4 @@
-use crate::bb::{bishop_attacks, queen_attacks, rook_attacks, TABLES};
+use crate::bb::{bishop_attacks, queen_attacks, rook_attacks};
 use crate::pos::{Position, BLACK, WHITE};
 use std::fs::File;
 use std::io::Read;
@@ -61,7 +61,6 @@ impl NnueNet {
             }
         }
 
-        // Резервная инициализация HCE, если файлы весов не найдены
         let base_vals = [100, 320, 330, 500, 900, 0, -100, -320, -330, -500, -900, 0];
         for p in 0..12 {
             for sq in 0..64 {
@@ -173,7 +172,6 @@ fn mobility_and_safety(pos: &Position) -> i32 {
         score_b += (queen_attacks(sq, occ).0 & !b_occ.0).count_ones() as i32;
     }
 
-    let _ = TABLES.get();
     let diff = score_w - score_b;
     if pos.side == WHITE { diff } else { -diff }
 }
@@ -190,7 +188,6 @@ pub fn evaluate(pos: &Position, net: &NnueNet) -> i32 {
 
     let mut total = nnue_cp + (mob_cp / 2) + 12;
 
-    // Эндшпильное масштабирование при малом количестве фигур
     if non_pawn_mat <= 10 {
         total = (total * (22 + non_pawn_mat)) / 32;
     }
