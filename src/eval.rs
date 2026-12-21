@@ -1,360 +1,199 @@
-use crate::bb::{bishop_attacks, queen_attacks, rook_attacks, TABLES};
-use crate::pos::{Position, WHITE};
-use std::fs;
+se crate::bb::{bishop_attacks, queen_attacks, rook_attacks, TABLES};
+use crate::pos::{Position, BLACK, WHITE};
+use std::fs::File;
+use std::io::Read;
 
-const PAWN_PST: [i32; 64] = [
-     0,  0,  0,  0,  0,  0,  0,  0,
-     5, 10, 10,-20,-20, 10, 10,  5,
-     5, -5,-10,  0,  0,-10, -5,  5,
-     0,  0,  0, 20, 20,  0,  0,  0,
-     5,  5, 10, 25, 25, 10,  5,  5,
-    10, 10, 20, 30, 30, 20, 10, 10,
-    50, 50, 50, 50, 50, 50, 50, 50,
-     0,  0,  0,  0,  0,  0,  0,  0,
-];
-
-const KNIGHT_PST: [i32; 64] = [
-   -50,-40,-30,-30,-30,-30,-40,-50,
-   -40,-20,  0,  5,  5,  0,-20,-40,
-   -30,  5, 10, 15, 15, 10,  5,-30,
-   -30,  0, 15, 20, 20, 15,  0,-30,
-   -30,  5, 15, 20, 20, 15,  5,-30,
-   -30,  0, 10, 15, 15, 10,  0,-30,
-   -40,-20,  0,  0,  0,  0,-20,-40,
-   -50,-40,-30,-30,-30,-30,-40,-50,
-];
-
-const BISHOP_PST: [i32; 64] = [
-   -20,-10,-10,-10,-10,-10,-10,-20,
-   -10,  5,  0,  0,  0,  0,  5,-10,
-   -10, 10, 10, 10, 10, 10, 10,-10,
-   -10,  0, 10, 10, 10, 10,  0,-10,
-   -10,  5,  5, 10, 10,  5,  5,-10,
-   -10,  0,  5, 10, 10,  5,  0,-10,
-   -10,  0,  0,  0,  0,  0,  0,-10,
-   -20,-10,-10,-10,-10,-10,-10,-20,
-];
-
-const ROOK_PST: [i32; 64] = [
-     0,  0,  0,  5,  5,  0,  0,  0,
-    -5,  0,  0,  0,  0,  0,  0, -5,
-    -5,  0,  0,  0,  0,  0,  0, -5,
-    -5,  0,  0,  0,  0,  0,  0, -5,
-    -5,  0,  0,  0,  0,  0,  0, -5,
-    -5,  0,  0,  0,  0,  0,  0, -5,
-     5, 15, 15, 15, 15, 15, 15,  5,
-     0,  0,  0,  0,  0,  0,  0,  0,
-];
-
-const QUEEN_PST: [i32; 64] = [
-   -20,-10,-10, -5, -5,-10,-10,-20,
-   -10,  0,  5,  0,  0,  0,  0,-10,
-   -10,  5,  5,  5,  5,  5,  0,-10,
-     0,  0,  5,  5,  5,  5,  0, -5,
-    -5,  0,  5,  5,  5,  5,  0, -5,
-   -10,  0,  5,  5,  5,  5,  0,-10,
-   -10,  0,  0,  0,  0,  0,  0,-10,
-   -20,-10,-10, -5, -5,-10,-10,-20,
-];
-
-const KING_MG_PST: [i32; 64] = [
-    20, 35, 10,  0,  0, 10, 35, 20,
-    20, 20,  0,  0,  0,  0, 20, 20,
-   -10,-20,-20,-20,-20,-20,-20,-10,
-   -20,-30,-30,-40,-40,-30,-30,-20,
-   -30,-40,-40,-50,-50,-40,-40,-30,
-   -30,-40,-40,-50,-50,-40,-40,-30,
-   -30,-40,-40,-50,-50,-40,-40,-30,
-   -30,-40,-40,-50,-50,-40,-40,-30,
-];
-
-const KING_EG_PST: [i32; 64] = [
-   -50,-30,-30,-30,-30,-30,-30,-50,
-   -30,-30,  0,  0,  0,  0,-30,-30,
-   -30,-10, 20, 30, 30, 20,-10,-30,
-   -30,-10, 30, 40, 40, 30,-10,-30,
-   -30,-10, 30, 40, 40, 30,-10,-30,
-   -30,-10, 20, 30, 30, 20,-10,-30,
-   -30,-20,-10,  0,  0,-10,-20,-30,
-   -50,-40,-30,-20,-20,-30,-40,-50,
-];
-
-const FILE_MASKS: [u64; 8] = [
-    0x0101010101010101, 0x0202020202020202, 0x0404040404040404, 0x0808080808080808,
-    0x1010101010101010, 0x2020202020202020, 0x4040404040404040, 0x8080808080808080,
-];
+pub const INPUT_SIZE: usize = 768;
+pub const HIDDEN_SIZE: usize = 256;
+const QA: i32 = 127;
+const QB: i32 = 64;
+const SCALE: i32 = 400;
 
 pub struct NnueNet {
-    pub w1: Vec<i16>,
-    pub b1: Vec<i16>,
-    pub w2: Vec<i16>,
-    pub b2: i32,
-    pub loaded: bool,
+    pub feature_weights: Vec<[i16; HIDDEN_SIZE]>,
+    pub feature_bias: [i16; HIDDEN_SIZE],
+    pub output_weights: [i16; HIDDEN_SIZE * 2],
+    pub output_bias: i32,
 }
 
 impl NnueNet {
-    pub fn load(path: &str) -> Self {
-        if let Ok(bytes) = fs::read(path) {
-            if bytes.len() >= (768 * 256 + 256 + 512) * 2 + 4 {
-                let mut off = 0;
-                let mut read_i16 = |cnt: usize| -> Vec<i16> {
-                    let mut v = Vec::with_capacity(cnt);
-                    for _ in 0..cnt {
-                        v.push(i16::from_le_bytes([bytes[off], bytes[off + 1]]));
-                        off += 2;
-                    }
-                    v
-                };
-                let w1 = read_i16(768 * 256);
-                let b1 = read_i16(256);
-                let w2 = read_i16(512);
-                let b2 = i32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]);
-                return Self { w1, b1, w2, b2, loaded: true };
-            }
-        }
-        Self { w1: Vec::new(), b1: Vec::new(), w2: Vec::new(), b2: 0, loaded: false }
-    }
+    pub fn load(primary_path: &str) -> Self {
+        let mut net = Self {
+            feature_weights: vec![[0i16; HIDDEN_SIZE]; INPUT_SIZE],
+            feature_bias: [0i16; HIDDEN_SIZE],
+            output_weights: [0i16; HIDDEN_SIZE * 2],
+            output_bias: 0,
+        };
 
-    pub fn eval(&self, pos: &Position) -> i32 {
-        if !self.loaded { return 0; }
-        let mut acc_w = [0i32; 256];
-        let mut acc_b = [0i32; 256];
-        for i in 0..256 {
-            acc_w[i] = self.b1[i] as i32;
-            acc_b[i] = self.b1[i] as i32;
-        }
-        for p in 0..12usize {
-            let mut bb = pos.pieces[p];
-            let opp_p = if p < 6 { p + 6 } else { p - 6 };
-            while !bb.is_empty() {
-                let sq = bb.pop_lsb();
-                let w_off = (p * 64 + (sq ^ 56)) * 256;
-                let b_off = (opp_p * 64 + sq) * 256;
-                let w_slice = &self.w1[w_off..w_off + 256];
-                let b_slice = &self.w1[b_off..b_off + 256];
-                for j in 0..256 {
-                    acc_w[j] += w_slice[j] as i32;
-                    acc_b[j] += b_slice[j] as i32;
+        let expected = (INPUT_SIZE * HIDDEN_SIZE + HIDDEN_SIZE + HIDDEN_SIZE * 2) * 2 + 4;
+        let candidates = ["noksiy.nnue", primary_path, "custom_net.nnue"];
+
+        for path in candidates {
+            if let Ok(mut file) = File::open(path) {
+                let mut buf = Vec::new();
+                if file.read_to_end(&mut buf).is_ok() && buf.len() >= expected {
+                    let mut offset = 0usize;
+                    for f in 0..INPUT_SIZE {
+                        for h in 0..HIDDEN_SIZE {
+                            net.feature_weights[f][h] =
+                                i16::from_le_bytes([buf[offset], buf[offset + 1]]);
+                            offset += 2;
+                        }
+                    }
+                    for h in 0..HIDDEN_SIZE {
+                        net.feature_bias[h] =
+                            i16::from_le_bytes([buf[offset], buf[offset + 1]]);
+                        offset += 2;
+                    }
+                    for h in 0..(HIDDEN_SIZE * 2) {
+                        net.output_weights[h] =
+                            i16::from_le_bytes([buf[offset], buf[offset + 1]]);
+                        offset += 2;
+                    }
+                    net.output_bias = i32::from_le_bytes([
+                        buf[offset],
+                        buf[offset + 1],
+                        buf[offset + 2],
+                        buf[offset + 3],
+                    ]);
+                    return net;
                 }
             }
         }
-        let (us, them) = if pos.side == WHITE { (&acc_w, &acc_b) } else { (&acc_b, &acc_w) };
-        let mut sum = self.b2;
-        let w2_u = &self.w2[0..256];
-        let w2_t = &self.w2[256..512];
-        for j in 0..256 {
-            let u = us[j].max(0).min(127);
-            let t = them[j].max(0).min(127);
-            sum += u * (w2_u[j] as i32) + t * (w2_t[j] as i32);
+
+        // Резервная инициализация HCE, если файлы весов не найдены
+        let base_vals = [100, 320, 330, 500, 900, 0, -100, -320, -330, -500, -900, 0];
+        for p in 0..12 {
+            for sq in 0..64 {
+                let feat = p * 64 + sq;
+                let rank = (sq >> 3) as i32;
+                let file_idx = (sq & 7) as i32;
+                let center_bonus = 3 - (3 - file_idx).abs();
+                let pos_bonus = center_bonus * 4 + if p == 0 { rank * 5 } else { 0 };
+                let total = base_vals[p] + if p < 6 { pos_bonus } else { -pos_bonus };
+                let neuron = p % HIDDEN_SIZE;
+                net.feature_weights[feat][neuron] = if total > 0 { 64 } else { -64 };
+                net.output_weights[neuron] = (total.abs() / 2) as i16;
+                net.output_weights[HIDDEN_SIZE + neuron] = -(total.abs() / 2) as i16;
+            }
         }
-        sum / (127 * 64)
+        net
     }
 }
 
 #[inline(always)]
-fn is_white_outpost(sq: usize, wp: u64, bp: u64) -> bool {
-    let (r, f) = (sq / 8, sq % 8);
-    if !(3..=5).contains(&r) { return false; }
-    if (TABLES.pawn_att[1][sq].0 & wp) == 0 { return false; }
-    let mut adj = 0u64;
-    if f > 0 { adj |= FILE_MASKS[f - 1]; }
-    if f < 7 { adj |= FILE_MASKS[f + 1]; }
-    (bp & adj & (!0u64 << ((r + 1) * 8))) == 0
+fn eval_nnue_raw(pos: &Position, net: &NnueNet) -> i32 {
+    let mut acc_w = net.feature_bias;
+    let mut acc_b = net.feature_bias;
+
+    for p in 0..12usize {
+        let mut bb = pos.pieces[p];
+        let opp_p = if p < 6 { p + 6 } else { p - 6 };
+        while !bb.is_empty() {
+            let sq = bb.pop_lsb() as usize;
+            let fw_idx = p * 64 + (sq ^ 56);
+            let fb_idx = opp_p * 64 + sq;
+
+            let fw = &net.feature_weights[fw_idx];
+            let fb = &net.feature_weights[fb_idx];
+
+            let mut i = 0;
+            while i < HIDDEN_SIZE {
+                acc_w[i] = acc_w[i].saturating_add(fw[i]);
+                acc_w[i + 1] = acc_w[i + 1].saturating_add(fw[i + 1]);
+                acc_w[i + 2] = acc_w[i + 2].saturating_add(fw[i + 2]);
+                acc_w[i + 3] = acc_w[i + 3].saturating_add(fw[i + 3]);
+
+                acc_b[i] = acc_b[i].saturating_add(fb[i]);
+                acc_b[i + 1] = acc_b[i + 1].saturating_add(fb[i + 1]);
+                acc_b[i + 2] = acc_b[i + 2].saturating_add(fb[i + 2]);
+                acc_b[i + 3] = acc_b[i + 3].saturating_add(fb[i + 3]);
+                i += 4;
+            }
+        }
+    }
+
+    let (us_acc, them_acc) = if pos.side == WHITE {
+        (&acc_w, &acc_b)
+    } else {
+        (&acc_b, &acc_w)
+    };
+
+    let mut sum: i32 = net.output_bias;
+    for i in 0..HIDDEN_SIZE {
+        let a = (us_acc[i] as i32).clamp(0, QA);
+        sum += a * (net.output_weights[i] as i32);
+    }
+    for i in 0..HIDDEN_SIZE {
+        let b = (them_acc[i] as i32).clamp(0, QA);
+        sum += b * (net.output_weights[HIDDEN_SIZE + i] as i32);
+    }
+
+    (sum * SCALE) / (QA * QB)
 }
 
 #[inline(always)]
-fn is_black_outpost(sq: usize, wp: u64, bp: u64) -> bool {
-    let (r, f) = (sq / 8, sq % 8);
-    if !(2..=4).contains(&r) { return false; }
-    if (TABLES.pawn_att[0][sq].0 & bp) == 0 { return false; }
-    let mut adj = 0u64;
-    if f > 0 { adj |= FILE_MASKS[f - 1]; }
-    if f < 7 { adj |= FILE_MASKS[f + 1]; }
-    (wp & adj & ((1u64 << (r * 8)) - 1)) == 0
-}
-
-pub fn evaluate(pos: &Position, net: &NnueNet) -> i32 {
-    let mut mg = 0;
-    let mut eg = 0;
-    let mut phase = 0;
+fn mobility_and_safety(pos: &Position) -> i32 {
     let occ = pos.occ[2];
-    let not_w = !pos.occ[0];
-    let not_b = !pos.occ[1];
-    let wp_all = pos.pieces[0].0;
-    let bp_all = pos.pieces[6].0;
+    let w_occ = pos.occ[WHITE];
+    let b_occ = pos.occ[BLACK];
 
-    let wk = pos.pieces[5].lsb();
-    let bk = pos.pieces[11].lsb();
-    let w_king_zone = TABLES.king[wk].0;
-    let b_king_zone = TABLES.king[bk].0;
-    let mut w_att_units = 0;
-    let mut b_att_units = 0;
+    let mut score_w = 0i32;
+    let mut score_b = 0i32;
 
-    let mut bb = pos.pieces[0];
-    while !bb.is_empty() { let s = bb.pop_lsb(); mg += 100 + PAWN_PST[s]; eg += 115 + PAWN_PST[s]; }
-    bb = pos.pieces[1];
-    while !bb.is_empty() {
-        let s = bb.pop_lsb();
-        let att = TABLES.knight[s];
-        if (att.0 & b_king_zone) != 0 { w_att_units += 2; }
-        let outpost = if is_white_outpost(s, wp_all, bp_all) { 22 } else { 0 };
-        mg += 320 + KNIGHT_PST[s] + outpost; eg += 310 + KNIGHT_PST[s] + outpost / 2; phase += 1;
+    let mut wb = pos.pieces[2];
+    while !wb.is_empty() {
+        let sq = wb.pop_lsb() as usize;
+        score_w += ((bishop_attacks(sq, occ).0 & !w_occ.0).count_ones() as i32) * 3;
     }
-    bb = pos.pieces[2];
-    if bb.count() >= 2 { mg += 35; eg += 50; }
-    while !bb.is_empty() {
-        let s = bb.pop_lsb();
-        let att = bishop_attacks(s, occ);
-        if (att.0 & b_king_zone) != 0 { w_att_units += 2; }
-        let mob = ((att & not_w).count() as i32 - 6) * 4;
-        let outpost = if is_white_outpost(s, wp_all, bp_all) { 14 } else { 0 };
-        mg += 330 + BISHOP_PST[s] + mob + outpost; eg += 335 + BISHOP_PST[s] + mob; phase += 1;
+    let mut wr = pos.pieces[3];
+    while !wr.is_empty() {
+        let sq = wr.pop_lsb() as usize;
+        score_w += ((rook_attacks(sq, occ).0 & !w_occ.0).count_ones() as i32) * 2;
     }
-    bb = pos.pieces[3];
-    while !bb.is_empty() {
-        let s = bb.pop_lsb();
-        let f = s % 8;
-        let att = rook_attacks(s, occ);
-        if (att.0 & b_king_zone) != 0 { w_att_units += 3; }
-        let mob = ((att & not_w).count() as i32 - 7) * 3;
-        let open = if (wp_all & FILE_MASKS[f]) == 0 {
-            if (bp_all & FILE_MASKS[f]) == 0 { 22 } else { 12 }
-        } else { 0 };
-        let doubled = if (pos.pieces[3].0 & FILE_MASKS[f]).count_ones() >= 2 { 10 } else { 0 };
-        mg += 500 + ROOK_PST[s] + mob + open + doubled; eg += 525 + ROOK_PST[s] + mob + open + doubled; phase += 2;
+    let mut wq = pos.pieces[4];
+    while !wq.is_empty() {
+        let sq = wq.pop_lsb() as usize;
+        score_w += (queen_attacks(sq, occ).0 & !w_occ.0).count_ones() as i32;
     }
-    bb = pos.pieces[4];
-    while !bb.is_empty() {
-        let s = bb.pop_lsb();
-        let att = queen_attacks(s, occ);
-        if (att.0 & b_king_zone) != 0 { w_att_units += 5; }
-        mg += 900 + QUEEN_PST[s]; eg += 930 + QUEEN_PST[s]; phase += 4;
-    }
-    mg += KING_MG_PST[wk]; eg += KING_EG_PST[wk];
 
-    bb = pos.pieces[6];
-    while !bb.is_empty() { let s = bb.pop_lsb(); mg -= 100 + PAWN_PST[s ^ 56]; eg -= 115 + PAWN_PST[s ^ 56]; }
-    bb = pos.pieces[7];
+    let mut bb = pos.pieces[8];
     while !bb.is_empty() {
-        let s = bb.pop_lsb();
-        let att = TABLES.knight[s];
-        if (att.0 & w_king_zone) != 0 { b_att_units += 2; }
-        let outpost = if is_black_outpost(s, wp_all, bp_all) { 22 } else { 0 };
-        mg -= 320 + KNIGHT_PST[s ^ 56] + outpost; eg -= 310 + KNIGHT_PST[s ^ 56] + outpost / 2; phase += 1;
+        let sq = bb.pop_lsb() as usize;
+        score_b += ((bishop_attacks(sq, occ).0 & !b_occ.0).count_ones() as i32) * 3;
     }
-    bb = pos.pieces[8];
-    if bb.count() >= 2 { mg -= 35; eg -= 50; }
-    while !bb.is_empty() {
-        let s = bb.pop_lsb();
-        let att = bishop_attacks(s, occ);
-        if (att.0 & w_king_zone) != 0 { b_att_units += 2; }
-        let mob = ((att & not_b).count() as i32 - 6) * 4;
-        let outpost = if is_black_outpost(s, wp_all, bp_all) { 14 } else { 0 };
-        mg -= 330 + BISHOP_PST[s ^ 56] + mob + outpost; eg -= 335 + BISHOP_PST[s ^ 56] + mob; phase += 1;
+    let mut br = pos.pieces[9];
+    while !br.is_empty() {
+        let sq = br.pop_lsb() as usize;
+        score_b += ((rook_attacks(sq, occ).0 & !b_occ.0).count_ones() as i32) * 2;
     }
-    bb = pos.pieces[9];
-    while !bb.is_empty() {
-        let s = bb.pop_lsb();
-        let f = s % 8;
-        let att = rook_attacks(s, occ);
-        if (att.0 & w_king_zone) != 0 { b_att_units += 3; }
-        let mob = ((att & not_b).count() as i32 - 7) * 3;
-        let open = if (bp_all & FILE_MASKS[f]) == 0 {
-            if (wp_all & FILE_MASKS[f]) == 0 { 22 } else { 12 }
-        } else { 0 };
-        let doubled = if (pos.pieces[9].0 & FILE_MASKS[f]).count_ones() >= 2 { 10 } else { 0 };
-        mg -= 500 + ROOK_PST[s ^ 56] + mob + open + doubled; eg -= 525 + ROOK_PST[s ^ 56] + mob + open + doubled; phase += 2;
+    let mut bq = pos.pieces[10];
+    while !bq.is_empty() {
+        let sq = bq.pop_lsb() as usize;
+        score_b += (queen_attacks(sq, occ).0 & !b_occ.0).count_ones() as i32;
     }
-    bb = pos.pieces[10];
-    while !bb.is_empty() {
-        let s = bb.pop_lsb();
-        let att = queen_attacks(s, occ);
-        if (att.0 & w_king_zone) != 0 { b_att_units += 5; }
-mg -= 900 + QUEEN_PST[s ^ 56]; eg -= 930 + QUEEN_PST[s ^ 56]; phase += 4;
+
+    let _ = TABLES.get();
+    let diff = score_w - score_b;
+    if pos.side == WHITE { diff } else { -diff }
 }
-mg -= KING_MG_PST[bk ^ 56]; eg -= KING_EG_PST[bk ^ 56];
-let (wkf, wkr) = (wk % 8, wk / 8);
-if wkr <= 1 {
-for df in -1i32..=1 {
-let nf = wkf as i32 + df;
-if (0..8).contains(&nf) && (wp_all & FILE_MASKS[nf as usize] & 0x0000000000FFFF00) == 0 {
-mg -= 22;
-}
-}
-}
-let (bkf, bkr) = (bk % 8, bk / 8);
-if bkr >= 6 {
-for df in -1i32..=1 {
-let nf = bkf as i32 + df;
-if (0..8).contains(&nf) && (bp_all & FILE_MASKS[nf as usize] & 0x00FFFF0000000000) == 0 {
-mg += 22;
-}
-}
-}
-mg += (w_att_units * w_att_units * 3).min(220);
-mg -= (b_att_units * b_att_units * 3).min(220);
-for f in 0..8usize {
-let wp_f = wp_all & FILE_MASKS[f];
-let bp_f = bp_all & FILE_MASKS[f];
-let mut adj = 0u64;
-if f > 0 { adj |= FILE_MASKS[f - 1]; }
-if f < 7 { adj |= FILE_MASKS[f + 1]; }
-if wp_f != 0 {
-let cnt = wp_f.count_ones() as i32;
-if cnt > 1 { mg -= (cnt - 1) * 14; eg -= (cnt - 1) * 22; }
-if (wp_all & adj) == 0 { mg -= 15; eg -= 20; }
-}
-if bp_f != 0 {
-let cnt = bp_f.count_ones() as i32;
-if cnt > 1 { mg += (cnt - 1) * 14; eg += (cnt - 1) * 22; }
-if (bp_all & adj) == 0 { mg += 15; eg += 20; }
-}
-}
-let mut wp = pos.pieces[0];
-while !wp.is_empty() {
-let s = wp.pop_lsb();
-let (r, f) = (s / 8, s % 8);
-let mut span = FILE_MASKS[f];
-if f > 0 { span |= FILE_MASKS[f - 1]; }
-if f < 7 { span |= FILE_MASKS[f + 1]; }
-if (bp_all & span & (!0u64 << ((r + 1) * 8))) == 0 {
-let mut pb = (r as i32) * 24;
-let mut adj = 0u64;
-if f > 0 { adj |= FILE_MASKS[f - 1]; }
-if f < 7 { adj |= FILE_MASKS[f + 1]; }
-if (wp_all & adj) != 0 { pb += (r as i32) * 8; }
-mg += pb / 2; eg += pb;
-let behind_mask = FILE_MASKS[f] & ((1u64 << s) - 1);
-if (pos.pieces[3].0 & behind_mask) != 0 { eg += 28; }
-if (pos.pieces[9].0 & behind_mask) != 0 { eg -= 28; }
-}
-}
-let mut bp = pos.pieces[6];
-while !bp.is_empty() {
-let s = bp.pop_lsb();
-let (r, f) = (s / 8, s % 8);
-let mut span = FILE_MASKS[f];
-if f > 0 { span |= FILE_MASKS[f - 1]; }
-if f < 7 { span |= FILE_MASKS[f + 1]; }
-if (wp_all & span & ((1u64 << (r * 8)) - 1)) == 0 {
-let mut pb = ((7 - r) as i32) * 24;
-let mut adj = 0u64;
-if f > 0 { adj |= FILE_MASKS[f - 1]; }
-if f < 7 { adj |= FILE_MASKS[f + 1]; }
-if (bp_all & adj) != 0 { pb += ((7 - r) as i32) * 8; }
-mg -= pb / 2; eg -= pb;
-let behind_mask = FILE_MASKS[f] & (!0u64 << (s + 1));
-if (pos.pieces[9].0 & behind_mask) != 0 { eg -= 28; }
-if (pos.pieces[3].0 & behind_mask) != 0 { eg += 28; }
-}
-}
-let pc = phase.min(24);
-let hce = (mg * pc + eg * (24 - pc)) / 24;
-let stm = if pos.side == WHITE { hce } else { -hce };
-if !net.loaded {
-stm
-} else {
-let nnue_bonus = (net.eval(pos) / 3).clamp(-180, 180);
-stm + nnue_bonus
-}
+
+#[inline(always)]
+pub fn evaluate(pos: &Position, net: &NnueNet) -> i32 {
+    let nnue_cp = eval_nnue_raw(pos, net);
+    let mob_cp = mobility_and_safety(pos);
+
+    let non_pawn_mat = (pos.pieces[1].0 | pos.pieces[7].0).count_ones() as i32 * 3
+        + (pos.pieces[2].0 | pos.pieces[8].0).count_ones() as i32 * 3
+        + (pos.pieces[3].0 | pos.pieces[9].0).count_ones() as i32 * 5
+        + (pos.pieces[4].0 | pos.pieces[10].0).count_ones() as i32 * 9;
+
+    let mut total = nnue_cp + (mob_cp / 2) + 12;
+
+    // Эндшпильное масштабирование при малом количестве фигур
+    if non_pawn_mat <= 10 {
+        total = (total * (22 + non_pawn_mat)) / 32;
+    }
+
+    total.clamp(-25000, 25000)
 }
