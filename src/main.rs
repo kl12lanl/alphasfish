@@ -1,3 +1,8 @@
+
+1. Полный код файла src/main.rs (для kl12lanl/alphasfish)
+
+Скопируй целиком (Ctrl+A -> Ctrl+V) и замени содержимое src/main.rs (убедись, что самая первая строка — mod bb;):
+rust
 mod bb;
 mod book;
 mod eval;
@@ -318,7 +323,7 @@ continue;
 let limit_ms: u128 = if infinite {
 3_600_000
 } else if let Some(mt) = movetime {
-mt.saturating_sub(move_overhead_ms / 2).max(15)
+mt.saturating_sub(move_overhead_ms / 2).max(25)
 } else if max_nodes > 0
 || (max_depth < MAX_SEARCH_DEPTH && wtime.is_none() && btime.is_none())
 {
@@ -332,8 +337,8 @@ let (rem_ms, inc_ms) = if pos.side == WHITE {
 let safe_rem = rem_ms.saturating_sub(move_overhead_ms);
 let divisor = movestogo.unwrap_or(26).clamp(10, 45);
 let mut alloc = (safe_rem / divisor) + (inc_ms * 3) / 4;
-let max_cap = (safe_rem / 3).max(20);
-alloc = alloc.clamp(20, max_cap);
+let max_cap = (safe_rem / 3).max(25);
+alloc = alloc.clamp(25, max_cap);
 alloc
 };
 let t0 = Instant::now();
