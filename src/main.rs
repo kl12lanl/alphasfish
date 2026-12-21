@@ -1,8 +1,4 @@
 
-1. Полный код файла src/main.rs (для kl12lanl/alphasfish)
-
-Скопируй целиком (Ctrl+A -> Ctrl+V) и замени содержимое src/main.rs (убедись, что самая первая строка — mod bb;):
-rust
 mod bb;
 mod book;
 mod eval;
