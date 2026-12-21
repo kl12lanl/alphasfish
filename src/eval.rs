@@ -1,4 +1,4 @@
-se crate::bb::{bishop_attacks, queen_attacks, rook_attacks, TABLES};
+use crate::bb::{bishop_attacks, queen_attacks, rook_attacks, TABLES};
 use crate::pos::{Position, BLACK, WHITE};
 use std::fs::File;
 use std::io::Read;
