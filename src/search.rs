@@ -122,7 +122,7 @@ impl<'a> Searcher<'a> {
                 self.global_stop.store(true, Ordering::Relaxed);
             }
         } else if self.is_main && self.nodes >= 8192 && (self.nodes & 8191) == 0 {
-            let limit = self.time_limit_ms.max(25);
+            let limit = self.time_limit_ms.max(40);
             if self.start_time.elapsed().as_millis() >= limit {
                 self.stop = true;
                 self.global_stop.store(true, Ordering::Relaxed);
@@ -319,11 +319,13 @@ impl<'a> Searcher<'a> {
         let mut best_sc = -100000;
         let mut best_mv = Move::NULL;
         let can_futility =
-!in_chk && ply > 0 && depth <= 3 && alpha.abs() < 80000 && (static_eval + 165 * depth < alpha);
-let mut quiets_tried = [(0usize, 0usize); 64];
-let mut quiets_cnt = 0usize;
-for i in 0..list.len {
-let m = list.pick_best(i);
+            !in_chk && ply > 0 && depth <= 3 && alpha.abs() < 80000 && (static_eval + 165 * depth < alpha);
+
+        let mut quiets_tried = [(0usize, 0usize); 64];
+        let mut quiets_cnt = 0usize;
+
+        for i in 0..list.len {
+            let m = list.pick_best(i);
 if m == excluded || m == Move::NULL {
 continue;
 }
@@ -544,7 +546,7 @@ max_nodes: u64,
 let global_stop = AtomicBool::new(false);
 let t0 = Instant::now();
 let num_threads = threads.clamp(1, 64);
-let safe_limit_ms = if max_nodes > 0 { limit_ms } else { limit_ms.max(30) };
+let safe_limit_ms = if max_nodes > 0 { limit_ms } else { limit_ms.max(40) };
 thread::scope(|scope| {
 let mut handles = Vec::with_capacity(num_threads - 1);
 for tid in 1..num_threads {
