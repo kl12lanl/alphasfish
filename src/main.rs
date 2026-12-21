@@ -269,7 +269,6 @@ fn main() {
                             }
                         }
                         "binc" => {
-Используйте код с осторожностью.
 if i + 1 < tokens.len() {
 binc = tokens[i + 1].parse().unwrap_or(0);
 i += 1;
